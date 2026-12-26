@@ -1,0 +1,240 @@
+/* ==========================================================================
+ * styles.css — Obsidian English Reading Aids
+ * 规格来源：SPEC v3 §2 (C6 / C7 / C9 / C10)、§5.1–§5.5
+ *
+ * C6 硬约束（修改前必读）：
+ *   1. 全部样式走 CSS 变量 --rdx-*，变量只在 [data-rdx="on"] 作用域内定义，
+ *      MUST NOT 覆盖 Obsidian 全局变量（--text-normal / --color-* 等只读引用）。
+ *   2. 所有选择器 MUST 限定在 [data-rdx="on"] 容器内，MUST NOT 写全局类选择器。
+ *   3. MUST NOT 对 .markdown-* 全局类写 !important。
+ *
+ * C9：关闭效果后容器被移除 / 属性清空，本文件所有规则随之失效，DOM 自动还原。
+ * 阶段对应：P1 用到 §5.5 (F5) 与 §5.4 (F4)；§5.1–§5.3 类名先占位，P2/P3 启用。
+ * ========================================================================== */
+
+/* --------------------------------------------------------------------------
+ * 1. 变量与作用域根（C6）
+ *    data-rdx="on" 由插件在 Reading View 容器上一次性写入，关闭效果即移除。
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"] {
+  /* §5.5 F5 仿生阅读 */
+  --rdx-bio-color: var(--text-accent);    /* 全主题统一：官方动态强调色，亮/暗自动适配 */
+  --rdx-bio-weight: 700;                  /* 只用 700，配合 font-synthesis: none */
+  --rdx-bio-stroke: 0.02em;               /* 字体无 700 时的兜底描边宽度 */
+
+  /* §5.4 F4 专注遮罩 */
+  --rdx-focus-dim-alpha: 30%;             /* 非焦点块保留的不透明度（color-mix 比例） */
+  --rdx-focus-opacity: 0.25;              /* MAY 叠加的 opacity，默认不启用 */
+  --rdx-focus-transition: 180ms ease;
+
+  /* §5.4 开启 F4 后的颜色饱和补偿（F1/F2 依赖） */
+  --rdx-contrast-boost: 1.2;
+
+  /* §5.1 F1 词性高亮（P2 启用） */
+  --rdx-pos-noun: var(--color-blue);
+  --rdx-pos-verb: var(--color-green);
+  --rdx-pos-adj: var(--color-orange);
+  --rdx-pos-adv: var(--color-purple);
+
+  /* §5.2 F2 Beeline 色标（P3 启用，color 通道独占） */
+  --rdx-bl-a: var(--text-normal);
+  --rdx-bl-b: var(--text-muted);
+
+  /* §5.3 F3 意群断句（P2 启用） */
+  --rdx-chunk-gap: 0.8em;
+  --rdx-chunk-marker: var(--text-faint);
+}
+
+/* --------------------------------------------------------------------------
+ * 2. §5.5 F5 仿生阅读 —— 仅前缀区间加 .rdx-bio，不产生第二个 span
+ *    默认模式 weight；color 模式由容器属性 data-rdx-bio-mode="color" 切换，
+ *    走 color 属性避免 reflow。
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"] .rdx-bio {
+  font-weight: var(--rdx-bio-weight, 700);
+  font-synthesis: none;
+}
+
+/* 兜底：用户字体不支持 700 时（由插件按字体能力写入属性），改用描边而非字重 */
+[data-rdx="on"][data-rdx-bio-fallback="stroke"] .rdx-bio {
+  font-weight: inherit;
+  -webkit-text-stroke: var(--rdx-bio-stroke, 0.02em) currentColor;
+}
+
+/* color 模式：不改字重，只改颜色，避免字重引起 reflow */
+[data-rdx="on"][data-rdx-bio-mode="color"] .rdx-bio {
+  font-weight: inherit;
+  color: var(--rdx-bio-color);
+}
+
+/* 破折号邻接前缀：bionic.ts 对「前一个字符为 — – ‒ ⸺ ⸻」的词，在其前缀 span 上
+ * 追加 .rdx-bio-dash。此处仅收紧破折号与该词首之间的视觉间隙；
+ * display: inline 保证不改变行内盒模型、不产生换行；不加 !important。
+ * 该规则只作用于带 .rdx-bio-dash 的前缀 span，与其他 F5 规则互不影响。 */
+[data-rdx="on"] .rdx-bio-dash {
+  padding-left: 0.08em;
+  display: inline;
+}
+
+/* --------------------------------------------------------------------------
+ * 3. §5.1 F1 词性高亮（P2 启用）—— 仅内容词着色，虚词不着色
+ *    --rdx-contrast-boost 与 F4 联动：开启遮罩时提升饱和度以补偿淡化
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"] .rdx-pos-noun { color: var(--rdx-pos-noun); }
+[data-rdx="on"] .rdx-pos-verb { color: var(--rdx-pos-verb); }
+[data-rdx="on"] .rdx-pos-adj  { color: var(--rdx-pos-adj); }
+[data-rdx="on"] .rdx-pos-adv  { color: var(--rdx-pos-adv); }
+
+/* F4 开启时对 F1 颜色做饱和补偿（§5.4 末条） */
+[data-rdx="on"][data-rdx-dim="on"] .rdx-pos-noun,
+[data-rdx="on"][data-rdx-dim="on"] .rdx-pos-verb,
+[data-rdx="on"][data-rdx-dim="on"] .rdx-pos-adj,
+[data-rdx="on"][data-rdx-dim="on"] .rdx-pos-adv {
+  filter: saturate(var(--rdx-contrast-boost, 1.2));
+}
+
+/* --------------------------------------------------------------------------
+ * 4. §5.2 F2 Beeline（P3 启用）
+ *    颜色由插件写入 inline style（span.style.color = lerp(...)），
+ *    CSS 只负责兜底与打印复位，MUST NOT 用 background-clip / 线性渐变。
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"] .rdx-bl {
+  /* 预留位：颜色走 inline style，此处不做声明，避免与 F1 颜色通道打架 */
+  transition: color var(--rdx-focus-transition);
+}
+
+/* --------------------------------------------------------------------------
+ * 5. §5.3 F3 意群断句（P2 启用）
+ *    Reading View：<br class="rdx-br"> 硬断行，后继缩进用 --rdx-chunk-gap；
+ *    Editor：仅 .rdx-chunk-start 软提示，不改布局（C3 禁止 widget <br>）。
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"] br.rdx-br {
+  display: block;
+  content: "";
+  margin-top: var(--rdx-chunk-gap, 0.8em);
+}
+
+[data-rdx="on"] .rdx-chunk-start {
+  box-shadow: inset 2px 0 0 0 var(--rdx-chunk-marker);
+  padding-left: 2px;
+}
+
+/* --------------------------------------------------------------------------
+ * 6. §5.4 F4 专注遮罩 + 渐进披露（P1）
+ *    性能条款：MUST NOT 逐块增删 class。容器上只写一次 data-rdx-dim，
+ *    焦点块自身标记 data-rdx-block="focus"，渐进披露的相邻块标记 "peek"，
+ *    CSS 用兄弟选择器完成其余块淡化，DOM 变更次数为 O(1)~O(2)。
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"] .markdown-preview-sizer > * {
+  transition:
+    color var(--rdx-focus-transition),
+    opacity var(--rdx-focus-transition);
+}
+
+/* 6.1 淡化：非焦点块降到 30% currentColor（color-mix in oklab，保留语义色相）
+ *     C7 排除区 MUST NOT 遮罩，因此排除条件直接写进本规则的 :not() 链。
+ *     原因：若把排除区另写成一条 `… > pre { color: inherit }`，其特异性 (0,3,1)
+ *     低于本规则 (0,4,0)，实际无法覆盖淡化，等价于排除失效。
+ *     排除清单（顶层块）：pre / .table-wrapper / .internal-embed / .markdown-embed /
+ *     .frontmatter / .frontmatter-container / mjx-container / .math / .html-block /
+ *     iframe / video / audio / canvas / svg */
+[data-rdx="on"][data-rdx-dim="on"] .markdown-preview-sizer
+  > :not([data-rdx-block="focus"]):not(:is(pre,.table-wrapper,.internal-embed,.markdown-embed,.frontmatter,.frontmatter-container,mjx-container,.math,.html-block,iframe,video,audio,canvas,svg)) {
+  color: color-mix(in oklab, currentColor var(--rdx-focus-dim-alpha, 30%), transparent);
+}
+
+/* 6.2 排除区保护（C7）补充：无法用 `>` 选择器覆盖的嵌套区（callout 标题行）。
+ *     顶层排除块已在 6.1 的 :not() 链中排除，此处只处理嵌套情形。 */
+[data-rdx="on"][data-rdx-dim="on"] .callout-title,
+[data-rdx="on"][data-rdx-dim="on"] .callout-title-inner {
+  color: inherit;
+}
+
+/* 6.3 渐进披露（默认关闭；开启后仅焦点块 ±1 可见，其余 display:none）
+ *     C7 排除区 MUST 永远可见：把排除清单并入本规则的 :not() 链。
+ *     若改成另一条 `display: block` 恢复规则，会因特异性 (0,3,1) 低于本规则
+ *     (0,5,0) 而失效（display:none 仍然生效）。
+ *     排除清单（顶层块）：pre / .table-wrapper / .internal-embed / .markdown-embed /
+ *     .frontmatter / .frontmatter-container / mjx-container / .math / .html-block /
+ *     iframe / video / audio / canvas / svg */
+[data-rdx="on"][data-rdx-progressive="on"] .markdown-preview-sizer
+  > :not([data-rdx-block="focus"]):not([data-rdx-block="peek"]):not(:is(pre,.table-wrapper,.internal-embed,.markdown-embed,.frontmatter,.frontmatter-container,mjx-container,.math,.html-block,iframe,video,audio,canvas,svg)) {
+  display: none;
+}
+
+/* 6.4 可选 opacity 叠加（音频/无障碍降级场景由插件按需打开） */
+[data-rdx="on"][data-rdx-dim="on"][data-rdx-dim-opacity="on"] .markdown-preview-sizer
+  > :not([data-rdx-block="focus"]) {
+  opacity: var(--rdx-focus-opacity, 0.25);
+}
+
+/* --------------------------------------------------------------------------
+ * 7. 无障碍：prefers-reduced-motion（§5.4）
+ * ------------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  [data-rdx="on"] .markdown-preview-sizer > *,
+  [data-rdx="on"] .rdx-bl {
+    transition: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * 8. 打印（C10）：强制关闭 F4 与 F2
+ *    仅使用 rdx-* 类与作用域选择器，不使用全局 .markdown-* !important（C6）
+ * ------------------------------------------------------------------------ */
+@media print {
+  /* F4 与非排除区的渐进披露：color 需覆盖 F2 的 inline style、display 需恢复被
+   * 渐进披露隐藏的块，故此处必须用 !important；作用域仍限定在 [data-rdx="on"] 内。 */
+  [data-rdx="on"][data-rdx-dim="on"] .markdown-preview-sizer > * {
+    color: inherit !important;
+    opacity: 1 !important;
+    display: block !important;
+  }
+
+  /* 渐进披露在未开启 F4（无 data-rdx-dim）时同样要复位，单独兜底 */
+  [data-rdx="on"][data-rdx-progressive="on"] .markdown-preview-sizer > * {
+    display: block !important;
+  }
+
+  /* F2：颜色由插件写 inline style，打印必须复位为正文色 */
+  [data-rdx="on"] .rdx-bl {
+    color: inherit !important;
+  }
+
+  /* F4 联动饱和补偿（.rdx-pos-* filter）在打印无意义，一并关闭 */
+  [data-rdx="on"] .rdx-pos-noun,
+  [data-rdx="on"] .rdx-pos-verb,
+  [data-rdx="on"] .rdx-pos-adj,
+  [data-rdx="on"] .rdx-pos-adv {
+    filter: none !important;
+  }
+
+  /* F5：打印保留字重强调，但不使用描边兜底（易出墨/糊字） */
+  [data-rdx="on"] .rdx-bio {
+    font-weight: var(--rdx-bio-weight, 700);
+    -webkit-text-stroke: 0;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * 9. 暗色主题适配（theme-dark，§5.4 / §5.5）
+ *    只覆盖 --rdx-* 变量，绝不重定义 --text-* / --color-* 等 Obsidian 全局变量；
+ *    选择器仍限定在 [data-rdx="on"] 作用域内（含 data-rdx 挂在 body 或不挂在 body 两种情形）。
+ * ------------------------------------------------------------------------ */
+[data-rdx="on"].theme-dark,
+.theme-dark [data-rdx="on"] {
+  /* F5 前缀颜色：不再按主题覆盖，统一取 var(--text-accent)（见第 1 节），
+   * 官方默认主题亮/暗双模式下由该动态变量自动适配，避免两套取值漂移。 */
+  /* F5 描边兜底：暗底细描边易被吞掉，略加粗 */
+  --rdx-bio-stroke: 0.03em;
+  /* F4 淡化：暗底 30% currentColor 过接近背景，提升保留比例 */
+  --rdx-focus-dim-alpha: 38%;
+  --rdx-focus-opacity: 0.3;
+  /* F4 联动饱和补偿：暗底饱和度溢出不明显，略降避免 F1 配色过冲 */
+  --rdx-contrast-boost: 1.12;
+  /* F2 两色梯度端点：暗底用 text-faint 收尾，避免与背景融为一体 */
+  --rdx-bl-a: var(--text-normal);
+  --rdx-bl-b: var(--text-faint);
+  /* F3 断行标记：暗底 faint 更合适 */
+  --rdx-chunk-marker: var(--text-faint);
+}

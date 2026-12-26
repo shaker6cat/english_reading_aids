@@ -1,0 +1,21 @@
+# 依赖
+node_modules/
+
+# 构建与调试中间产物（SPEC P8）
+temp/
+*.bundle.mjs
+*.bundle.js
+
+# Source Map
+*.map
+
+# 系统与日志
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+
+# 编辑器
+.idea/
+.vscode/
+*.swp

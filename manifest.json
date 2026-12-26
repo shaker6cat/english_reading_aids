@@ -1,0 +1,9 @@
+{
+  "id": "english-reading",
+  "name": "English Reading Aids",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "English reading aids: bionic reading and focus mask first, with beeline, POS highlight and phrase chunking planned.",
+  "author": "diessen",
+  "isDesktopOnly": true
+}

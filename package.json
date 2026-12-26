@@ -1,0 +1,24 @@
+{
+  "name": "english-reading-aids",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Obsidian English reading aids plugin: bionic reading, focus mask, beeline, POS highlight, phrase chunking (scaffold per SPEC v3)",
+  "type": "module",
+  "scripts": {
+    "dev": "node esbuild.config.mjs --watch",
+    "build": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "reading"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.11.30",
+    "esbuild": "^0.21.5",
+    "obsidian": "^1.5.7",
+    "typescript": "^5.4.5"
+  }
+}
