@@ -1,9 +1,9 @@
 {
   "project": "english_reading",
-  "updated_at": "2026-12-27T19:50:00+08:00",
-  "current_stage": "S2T",
-  "stage_status": "done",
-  "stage_goal": "S2 已完成：D2 修复落地、部署、真机验证通过，改动已提交（109e3c6）；下一步 S3a 对 D3 只读取证",
+  "updated_at": "2026-12-27T22:05:00+08:00",
+  "current_stage": "S3b",
+  "stage_status": "ready",
+  "stage_goal": "S3a 已完成：D3 判定为候选 A（Obsidian 分段渲染卸载 section 后 state.blocks 集合失效、属性未重建回填），证据落 temp/evidence/S3a/；下一步 S3b 按候选 A 修 focus.ts",
   "allowed_files": [],
   "forbidden_changes": [
     "src/ 下任何源码（S0 阶段不改源码）",
@@ -47,18 +47,20 @@
     "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
   "blocked": [],
-  "next_action": "进入 S3a：对 D3（F4 渐进披露滚动后仅剩 1 个 focus）做只读取证，判定候选 A/B/C，不改源码",
+  "next_action": "进入 S3b：按候选 A 修 src/features/focus.ts —— 滚动/交互路径先校验块集合一致性（同一性 + isConnected + parentElement===root），一致只重算 paint，不一致全量 collectBlocks 重建后重绘；src/main.ts 至多 1 处调用点",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
     "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
     "2026-12-27 21:2x：D2 改动提交为 109e3c6（bionic.ts + 两条新用例 + manifest），工作区干净，BLK-1（无干净基线无法 worktree 隔离）随之解除。",
-    "temp/cdp.py 补齐观测封装并自检通过；保留 temp/cdp.py、temp/s0-wrapper-selftest.py、D2 四张证据截图、D2 两份采样 JSON、deploy-backup-20261227-211103、仓库 temp/gen-break-snapshot.mjs。"
+    "temp/cdp.py 补齐观测封装并自检通过；保留 temp/cdp.py、temp/s0-wrapper-selftest.py、D2 四张证据截图、D2 两份采样 JSON、deploy-backup-20261227-211103、仓库 temp/gen-break-snapshot.mjs。",
+    "2026-12-27 22:0x：S3a 取证结论 A。关键排除依据：给初始块打 JS expando 标记后，滚动全程 inDomFresh=0（无新元素替换，否定 B）；paint 为 t=550 单帧差量批（9 帧 / 55 mutations），首屏 data-rdx-focus 由 0→1 正常跟随（否定 C）。正向依据：滚动后 detached 12~16 个且多数带属性，F 由 1→0（progressive=off）或仅 header 保留（progressive=on），data-rdx-focus 冻结；progressive=on 时 styles.css 6.5 使非 focus/peek 块 display:none → rect.height=0 → resolveInitialIndex 跳过 → 无可命中目标，且 scrollH 3537→1952 页面塌陷滚不动。取证后设置已还原为默认（focus=true, progressive=false, dimLevel=0.3），源码零改动。"
   ],
   "stage_progress": {
     "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
     "S1": "closed（D1 真机不可复现，用户决策方案 A 关闭，不改渲染主链路）",
     "S2": "done（D2 中文按词拆字修复，提交 109e3c6）",
     "S2T": "done（gate_results.S2 已写入）",
-    "S3a": "ready（取证所需的 timeline / frames / console / screenshot 均已就绪）"
+    "S3a": "done（只读取证完成，结论 A：inDomFresh 恒为 0 排除 B；paint 单帧差量无交错排除 C；43→28/31/3 集合失配且 data-rdx-focus 冻结 → A；证据 temp/evidence/S3a/ 共 8 份 JSON + 14 张截图 + s3a-conclusion.md）",
+    "S3b": "ready（候选 A，修复落点 src/features/focus.ts，src/main.ts 至多 1 处调用点）"
   }
 }
