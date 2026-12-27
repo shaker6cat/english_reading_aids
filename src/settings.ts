@@ -4,8 +4,9 @@
 // 说明：本文件与 src/lib、src/features 无反向依赖，宿主（main.ts）只是 RdSettingsHost 的实现方。
 
 import { App, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
-import type { BionicMode, FeatureToggles, PluginSettings, PresetName } from './lib/types';
+import type { BionicMode, FeatureToggles, PluginSettings, PosClassToggles, PosScope, PresetName } from './lib/types';
 import { createDefaultSettings } from './lib/types';
+import { FEATURE_LABEL, applyFeatureToggle, describeViolations, lockReason, normalizeFeatures } from './lib/mutex';
 
 /**
  * 设置页与插件宿主之间的最小契约。
@@ -23,7 +24,7 @@ export const PRESET_ORDER: PresetName[] = ['scan', 'decode', 'flow', 'custom'];
 /** 预设显示名（下拉项文案）。 */
 export const PRESET_LABEL: Record<PresetName, string> = {
   scan: 'scan 快速扫读（F5 + F4）',
-  decode: 'decode 精读解码（F1 + F3 + F4）',
+  decode: 'decode 精读解码（F1 + F4）',
   flow: 'flow 流畅连贯（F2 + F4）',
   custom: 'custom 自定义',
 };
@@ -31,7 +32,7 @@ export const PRESET_LABEL: Record<PresetName, string> = {
 /** §6.3 预设与 features 组合的固定映射（custom 保留用户现状）。 */
 export const PRESET_FEATURES: Record<'scan' | 'decode' | 'flow', FeatureToggles> = {
   scan: { bionic: true, focus: true, beeline: false, pos: false, chunk: false },
-  decode: { bionic: false, focus: true, beeline: false, pos: true, chunk: true },
+  decode: { bionic: false, focus: true, beeline: false, pos: true, chunk: false },
   flow: { bionic: false, focus: true, beeline: true, pos: false, chunk: false },
 };
 
@@ -60,20 +61,20 @@ const FEATURE_ROWS: FeatureRow[] = [
   {
     key: 'pos',
     name: 'F1 词性高亮',
-    desc: 'P2 阶段启用，当前版本不生效。启用后与 F2 互斥（同占 color 通道）。',
-    available: false,
+    desc: '按词标注词性，仅对实词（名词 / 动词 / 形容词 / 副词）着色，功能词保持原样。在 STAGE 1.6 执行，早于 F5；与 F2 互斥，F5 处于 color 模式时也让出 color 通道。',
+    available: true,
   },
   {
     key: 'chunk',
-    name: 'F3 意群断句',
-    desc: 'P2 阶段启用，当前版本不生效。启用后与 F2 互斥。',
-    available: false,
+    name: 'F3 意群阶梯缩进',
+    desc: '阅读视图下按意群把段落切成块级行（span.rdx-vstf-line，display:block + padding-left 阶梯缩进），层级由断点前的语法标记推导（介词/从属连词 +1，并列连词不入栈，上限 3 级 × 16px）；在 STAGE 3 执行，晚于 F5、早于 F4，不占用 color 通道，可与 F1 / F2 / F4 / F5 叠加。开关为**按笔记的会话级状态**（不进 data.json，重启后回到关闭）。',
+    available: true,
   },
   {
     key: 'beeline',
     name: 'F2 Beeline',
-    desc: 'P3 阶段启用，当前版本不生效。启用后独占 color 通道，F1 / F3 / F5 会被自动关闭。',
-    available: false,
+    desc: '按词序在色相通道上渐进着色，形成「从暖到冷」的阅读进度引导；在 STAGE 1.5 执行，早于 F5。独占 color 通道：开启时 F1 / F5 会被自动关闭并写入配置。',
+    available: true,
   },
 ];
 
@@ -87,33 +88,18 @@ function warnOnce(key: string, message: string): void {
 }
 
 /**
- * §6.2 F2 独占规则：beeline 一旦启用，color 通道归其独占，F1 / F3 / F5 必须关闭。
- * 返回修复后的副本（不改入参），并在发生修复时 console.warn 一次（A7 断言依赖此告警）。
+ * §6.2 互斥规范化：委托 mutex.ts 的规则表（单一事实来源），把互斥项在数据层置为 false。
+ * 返回修复后的副本（不改入参），并在发生修复时 console.warn 一次。
  */
-export function sanitizeFeatures(features: FeatureToggles): FeatureToggles {
-  const next: FeatureToggles = { ...features };
-  if (!next.beeline) return next;
-
-  const conflicts: string[] = [];
-  if (next.pos) {
-    next.pos = false;
-    conflicts.push('F1');
-  }
-  if (next.chunk) {
-    next.chunk = false;
-    conflicts.push('F3');
-  }
-  if (next.bionic) {
-    next.bionic = false;
-    conflicts.push('F5');
-  }
-  if (conflicts.length > 0) {
+export function sanitizeFeatures(features: FeatureToggles, bionicMode: BionicMode = 'weight'): FeatureToggles {
+  const result = normalizeFeatures(features, bionicMode);
+  if (result.violations.length > 0) {
     warnOnce(
-      'beeline-exclusive',
-      `F2（Beeline）独占 color 通道，已自动关闭冲突项：${conflicts.join(' / ')}（SPEC §6.1 / §6.2）`
+      'mutex-exclusive',
+      `互斥规则生效，已自动关闭冲突项：${describeViolations(result.violations)}（SPEC §6.1 / §6.2）`
     );
   }
-  return next;
+  return result.features;
 }
 
 /** 按 §6.3 把预设落到配置上；custom 不改动 features。 */
@@ -146,14 +132,14 @@ export class RdSettingsTab extends PluginSettingTab {
     containerEl
       .createEl('p')
       .setText(
-        '当前阶段 P1（仅 Reading View）：已实现 F5 仿生阅读与 F4 专注遮罩。所有改动立即保存并重建渲染，关闭后 DOM 完全还原。'
+        '当前阶段 P1（仅 Reading View）：已实现 F1 词性高亮、F2 渐进色彩、F3 意群阶梯缩进、F5 仿生阅读与 F4 专注遮罩。互斥关系由 src/lib/mutex.ts 的规则表统一声明：F2 开启时 F1 / F5 会被自动关闭并写入配置（不是临时压制），F5 处于 color 模式时 F1 会被自动关闭；被占用的开关在下方显示为禁用并注明原因，F3 / F4 均可与其它效果叠加。F3 的开关是按笔记的会话级状态（阅读视图下用工具栏或命令切换，不进 data.json，重启后回到关闭）。所有改动立即保存并重建渲染，关闭后 DOM 完全还原。'
       );
 
     // ---- 预设（§6.3）----
     new Setting(containerEl)
       .setName('阅读预设')
       .setDesc(
-        'scan 快速扫读（F5 + F4）｜decode 精读解码（F1 + F3 + F4）｜flow 流畅连贯（F2 + F4）｜custom 自定义。切换预设先清理旧效果再应用新效果（§5.6 原子切换）。'
+        'scan 快速扫读（F5 + F4）｜decode 精读解码（F1 + F4）｜flow 流畅连贯（F2 + F4）｜custom 自定义。切换预设先清理旧效果再应用新效果（§5.6 原子切换）。F3 意群阶梯缩进不参与任何预设，需在阅读视图下按笔记单独开启。'
       )
       .addDropdown((dd) => {
         for (let i = 0; i < PRESET_ORDER.length; i += 1) {
@@ -166,16 +152,25 @@ export class RdSettingsTab extends PluginSettingTab {
         });
       });
 
-    // ---- 功能开关 ----
+    // ---- 功能开关（互斥项置灰并附原因，随状态实时刷新）----
     new Setting(containerEl).setName('功能开关').setHeading();
     for (let i = 0; i < FEATURE_ROWS.length; i += 1) {
       const row = FEATURE_ROWS[i];
+      // F3 是「按笔记的会话级开关」，不进 data.json，因此这里不给持久化勾选框，
+      // 只展示说明；真实开关在阅读视图下的状态栏按钮 / 命令里操作。
+      if (row.key === 'chunk') {
+        new Setting(containerEl).setName(row.name).setDesc(row.desc);
+        continue;
+      }
+      // 锁定原因来自规则表：锚点（F2 / F5-color）生效时，被占用项一律禁用并显示具体原因。
+      const locked = lockReason(s.features, s.bionic.mode, row.key);
+      const disabled = !row.available || locked !== null;
       new Setting(containerEl)
         .setName(row.name)
-        .setDesc(row.desc)
+        .setDesc(locked !== null ? `${row.desc}\n不可用：${locked}` : row.desc)
         .addToggle((tg) => {
           tg.setValue(s.features[row.key]);
-          tg.setDisabled(!row.available);
+          tg.setDisabled(disabled);
           tg.onChange((value) => {
             void this.onFeatureChange(row.key, value);
           });
@@ -239,6 +234,156 @@ export class RdSettingsTab extends PluginSettingTab {
         });
       });
 
+    // ---- F2 参数（§5.2 Beeline）----
+    new Setting(containerEl).setName('F2 Beeline 渐进色彩').setHeading();
+    new Setting(containerEl)
+      .setName('起点色相')
+      .setDesc(
+        `块内第一个词取此色相，建议暖色（红橙黄，0–60 或 330–360）。当前 ${s.beeline.hueStart}°。`
+      )
+      .addSlider((sl) => {
+        sl.setLimits(0, 360, 1);
+        sl.setValue(s.beeline.hueStart);
+        sl.setDynamicTooltip();
+        sl.onChange((value) => {
+          void this.onBeelineChange({ hueStart: Math.round(value) });
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('终点色相')
+      .setDesc(
+        `块内最后一个词取此色相，建议冷色（青蓝，180–260）。与起点同值时全块单色。当前 ${s.beeline.hueEnd}°。`
+      )
+      .addSlider((sl) => {
+        sl.setLimits(0, 360, 1);
+        sl.setValue(s.beeline.hueEnd);
+        sl.setDynamicTooltip();
+        sl.onChange((value) => {
+          void this.onBeelineChange({ hueEnd: Math.round(value) });
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('饱和度')
+      .setDesc(`所有词的饱和度百分比；过低偏灰、过高刺眼。当前 ${s.beeline.saturation}%。`)
+      .addSlider((sl) => {
+        sl.setLimits(10, 90, 1);
+        sl.setValue(s.beeline.saturation);
+        sl.setDynamicTooltip();
+        sl.onChange((value) => {
+          void this.onBeelineChange({ saturation: Math.round(value) });
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('亮度')
+      .setDesc(
+        `所有词的亮度百分比；深色主题建议 45–60，浅色主题建议 35–50。当前 ${s.beeline.lightness}%。`
+      )
+      .addSlider((sl) => {
+        sl.setLimits(20, 80, 1);
+        sl.setValue(s.beeline.lightness);
+        sl.setDynamicTooltip();
+        sl.onChange((value) => {
+          void this.onBeelineChange({ lightness: Math.round(value) });
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('每句复位')
+      .setDesc('开启后每个句子都从起点色相重新推进；关闭则整块（含跨句）连续推进到终点色相。')
+      .addToggle((tg) => {
+        tg.setValue(s.beeline.resetPerSentence);
+        tg.onChange((value) => {
+          void this.onBeelineChange({ resetPerSentence: value });
+        });
+      });
+
+    // ---- F1 参数（§5.1 词性高亮）----
+    new Setting(containerEl).setName('F1 词性高亮').setHeading();
+    new Setting(containerEl)
+      .setName('总开关')
+      .setDesc(
+        'colorize 关闭时不产生任何词性 span（与功能开关的 F1 开关区别在于：此处可临时停色而保留自定义配色）。'
+      )
+      .addToggle((tg) => {
+        tg.setValue(s.pos.colorize);
+        tg.onChange((value) => {
+          void this.onPosChange({ colorize: value });
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('着色范围')
+      .setDesc('content：仅实词（名词 / 动词 / 形容词 / 副词）；all：实词加上其他有实义的词类。')
+      .addDropdown((dd) => {
+        dd.addOption('content', 'content 仅实词');
+        dd.addOption('all', 'all 尽量全标注');
+        dd.setValue(s.pos.scope);
+        dd.onChange((value) => {
+          void this.onPosChange({ scope: value as PosScope });
+        });
+      });
+
+    // 四类实词可单独关闭：关闭后该类词不被包装，阅读更克制。
+    const posClassRows: Array<{ key: keyof PosClassToggles; name: string; desc: string }> = [
+      { key: 'noun', name: '名词 noun', desc: 'class rdx-pos-noun，颜色取 CSS 变量 --rdx-pos-noun。' },
+      { key: 'verb', name: '动词 verb', desc: 'class rdx-pos-verb，颜色取 CSS 变量 --rdx-pos-verb。' },
+      { key: 'adj', name: '形容词 adj', desc: 'class rdx-pos-adj，颜色取 CSS 变量 --rdx-pos-adj。' },
+      { key: 'adv', name: '副词 adv', desc: 'class rdx-pos-adv，颜色取 CSS 变量 --rdx-pos-adv。' },
+    ];
+    for (let i = 0; i < posClassRows.length; i += 1) {
+      const row = posClassRows[i];
+      new Setting(containerEl)
+        .setName(row.name)
+        .setDesc(row.desc)
+        .addToggle((tg) => {
+          tg.setValue(s.pos.classes[row.key]);
+          tg.onChange((value) => {
+            void this.onPosClassesChange(row.key, value);
+          });
+        });
+    }
+
+    new Setting(containerEl)
+      .setName('标注功能词')
+      .setDesc(
+        '默认关闭（保持阅读干净）。开启后冠词 / 介词 / 连词 / 代词 / 助动词会以 rdx-pos-func 弱化标注，颜色取 --rdx-pos-func。'
+      )
+      .addToggle((tg) => {
+        tg.setValue(s.pos.markFunctionWords);
+        tg.onChange((value) => {
+          void this.onPosChange({ markFunctionWords: value });
+        });
+      });
+
+    // ---- F3 参数（§5.3）----
+    new Setting(containerEl).setName('F3 意群断句').setHeading();
+    new Setting(containerEl)
+      .setName('每段最少词数')
+      .setDesc(`一个意群片段至少包含的词数，不足时与相邻片段合并。当前 ${s.chunk.minWordsPerChunk}。`)
+      .addSlider((sl) => {
+        sl.setLimits(2, 4, 1);
+        sl.setValue(s.chunk.minWordsPerChunk);
+        sl.setDynamicTooltip();
+        sl.onChange((value) => {
+          void this.onChunkChange({ minWordsPerChunk: Math.round(value) });
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('每段最多词数')
+      .setDesc(`一个意群片段最多包含的词数，超出时在语义边界处断行。当前 ${s.chunk.maxWordsPerChunk}。`)
+      .addSlider((sl) => {
+        sl.setLimits(3, 10, 1);
+        sl.setValue(s.chunk.maxWordsPerChunk);
+        sl.setDynamicTooltip();
+        sl.onChange((value) => {
+          void this.onChunkChange({ maxWordsPerChunk: Math.round(value) });
+        });
+      });
+
     // ---- F4 参数（§5.4）----
     new Setting(containerEl).setName('F4 专注遮罩').setHeading();
     new Setting(containerEl)
@@ -295,7 +440,7 @@ export class RdSettingsTab extends PluginSettingTab {
   private async onPresetChange(preset: PresetName): Promise<void> {
     const s = this.host.settings;
     applyPreset(s, preset);
-    s.features = sanitizeFeatures(s.features);
+    s.features = sanitizeFeatures(s.features, s.bionic.mode);
     await this.commit(true);
 
     const pending = this.pendingLabels();
@@ -306,32 +451,63 @@ export class RdSettingsTab extends PluginSettingTab {
 
   private async onFeatureChange(key: keyof FeatureToggles, value: boolean): Promise<void> {
     const s = this.host.settings;
-    const next: FeatureToggles = { ...s.features };
+    // 统一入口：互斥裁决与 toggle-* 命令共用 applyFeatureToggle，两条路径结果必然一致。
+    const result = applyFeatureToggle(s.features, s.bionic.mode, key, value);
 
-    if (value) {
-      // §6.1 / §6.2：F2 与 F1 / F3 / F5 互斥；用户显式开启某一侧时，先关闭另一侧。
-      if (key === 'beeline') {
-        if (next.pos || next.chunk || next.bionic) {
-          next.pos = false;
-          next.chunk = false;
-          next.bionic = false;
-          new Notice('F2（Beeline）独占 color 通道，已关闭 F1 / F3 / F5');
-        }
-      } else if (next.beeline) {
-        next.beeline = false;
-        new Notice('F1 / F3 / F5 与 F2（Beeline）颜色通道冲突，已关闭 F2');
-      }
+    if (result.blocked !== null) {
+      // 被互斥占用的开关不允许打开（正常情况下已 disabled，此处兜底）。
+      new Notice(`${FEATURE_LABEL[key]}不可开启：${result.blocked.reason}`);
+      s.features = result.features;
+      await this.commit(true);
+      return;
     }
-    next[key] = value;
+    if (result.violations.length > 0) {
+      new Notice(`互斥规则生效，已自动关闭 ${describeViolations(result.violations)}`);
+    }
 
-    s.features = sanitizeFeatures(next);
+    s.features = result.features;
     s.preset = 'custom'; // §6.3：手动改动即为 custom
     await this.commit(true);
+  }
+
+  private async onBeelineChange(patch: Partial<PluginSettings['beeline']>): Promise<void> {
+    const s = this.host.settings;
+    s.beeline = { ...s.beeline, ...patch };
+    await this.commit(false);
   }
 
   private async onBionicChange(patch: Partial<PluginSettings['bionic']>): Promise<void> {
     const s = this.host.settings;
     s.bionic = { ...s.bionic, ...patch };
+    // F5 切到 color 模式会占用 color 通道：F1 在数据层被强制关闭（不是临时压制）。
+    // 反之切回 weight 只解除限制，不自动恢复 F1（避免隐式行为）。
+    if (patch.mode !== undefined) {
+      const result = normalizeFeatures(s.features, s.bionic.mode);
+      if (result.violations.length > 0) {
+        s.features = result.features;
+        new Notice(
+          `F5 已切到 color 模式并占用 color 通道，已自动关闭 ${describeViolations(result.violations)}；把 F5 切回 weight 后需手动重新开启。`
+        );
+      }
+    }
+    await this.commit(false);
+  }
+
+  private async onChunkChange(patch: Partial<PluginSettings['chunk']>): Promise<void> {
+    const s = this.host.settings;
+    s.chunk = { ...s.chunk, ...patch };
+    await this.commit(false);
+  }
+
+  private async onPosChange(patch: Partial<PluginSettings['pos']>): Promise<void> {
+    const s = this.host.settings;
+    s.pos = { ...s.pos, ...patch };
+    await this.commit(patch.scope !== undefined || patch.markFunctionWords !== undefined);
+  }
+
+  private async onPosClassesChange(key: keyof PosClassToggles, value: boolean): Promise<void> {
+    const s = this.host.settings;
+    s.pos = { ...s.pos, classes: { ...s.pos.classes, [key]: value } };
     await this.commit(false);
   }
 
@@ -347,14 +523,12 @@ export class RdSettingsTab extends PluginSettingTab {
     new Notice('已恢复默认设置（预设 scan：F5 + F4）');
   }
 
-  /** 当前配置中已打开但 P1 尚未实现的效果，用于提示而非静默失效。 */
+  /**
+   * 已勾选但当前版本未实现的效果，用于提示而非静默失效。
+   * F1 已在 P1 落地，此列表当前为空，保留结构供后续阶段扩展。
+   */
   private pendingLabels(): string {
-    const f = this.host.settings.features;
-    const out: string[] = [];
-    if (f.pos) out.push('F1');
-    if (f.chunk) out.push('F3');
-    if (f.beeline) out.push('F2');
-    return out.join(' / ');
+    return '';
   }
 }
 

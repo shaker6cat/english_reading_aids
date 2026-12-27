@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "description": "T1 离线断言门禁用例清单。全部用例 status=active，失败即阻断。用例依赖的 bundle 由 test/build-bundles.mjs 从 src/ 现场构建到 test/cases/（产物不入库）。",
+  "updated_at": "2026-12-27T19:45:00+08:00",
+  "cases": [
+    {
+      "id": "T1-service",
+      "file": "test/cases/f3-service-test.mjs",
+      "area": "F3-service",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 23,
+      "note": "HttpBreakProvider 请求形状/候选吸附/层级/降级/时序/真实服务"
+    },
+    {
+      "id": "T1-mutex",
+      "file": "test/cases/mutex-test.mjs",
+      "area": "mutex",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 61,
+      "note": "互斥规则表与颜色通道归属"
+    },
+    {
+      "id": "T1-bionic",
+      "file": "test/cases/bionic-regress.mjs",
+      "area": "F1",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 25,
+      "note": "F1 包裹回归与排除边界"
+    },
+    {
+      "id": "T1-pos",
+      "file": "test/cases/f1-pos-test.mjs",
+      "area": "F2",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 46,
+      "note": "词性标注与分析器生命周期"
+    },
+    {
+      "id": "T1-beeline",
+      "file": "test/cases/f2-beeline-test.mjs",
+      "area": "F5",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 42,
+      "note": "引导线着色与跨特性顺序"
+    },
+    {
+      "id": "T1-settings",
+      "file": "test/cases/f1-settings-test.mjs",
+      "area": "settings",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 6,
+      "note": "设置页控件存在性"
+    },
+    {
+      "id": "T1-cache",
+      "file": "test/cases/f3-cache-singleton-test.mjs",
+      "area": "F3-service",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 21,
+      "note": "缓存上限/实例隔离/main 接线/常量口径"
+    },
+    {
+      "id": "T1-chunk",
+      "file": "test/cases/f3-chunk-test.mjs",
+      "area": "F3",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 26,
+      "note": "切块渲染、配置越界自愈、阶梯不变量"
+    },
+    {
+      "id": "T1-integration",
+      "file": "test/cases/f3-integration.mjs",
+      "area": "F3",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 31,
+      "note": "F3 集成链路"
+    },
+    {
+      "id": "T1-overlay",
+      "file": "test/cases/f3-overlay-test.mjs",
+      "area": "F3+F4",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 94,
+      "note": "跨笔记隔离、精读模式、层级推导"
+    },
+    {
+      "id": "T1-integration-smoke",
+      "file": "test/cases/integration-smoke.mjs",
+      "area": "all",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 46,
+      "note": "main.ts + settings.ts 全链路冒烟"
+    },
+    {
+      "id": "T1-dom-smoke",
+      "file": "test/cases/dom-smoke.mjs",
+      "area": "lib-dom",
+      "kind": "offline",
+      "status": "active",
+      "asserts": null,
+      "note": "依赖 dom.bundle.mjs"
+    },
+    {
+      "id": "T1-features-smoke",
+      "file": "test/cases/features-smoke.mjs",
+      "area": "F1+F4",
+      "kind": "offline",
+      "status": "active",
+      "asserts": null,
+      "note": "依赖 bionic/focus/dom bundle"
+    },
+    {
+      "id": "T1-break-snapshot",
+      "file": "test/cases/f3-break-snapshot-test.mjs",
+      "area": "F3",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 274,
+      "note": "依赖 vstf.bundle.mjs + manual-expect.mjs（手写期望已入库）"
+    },
+    {
+      "id": "T1-snap",
+      "file": "test/cases/f3-snap-test.mjs",
+      "area": "F3",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 31,
+      "note": "依赖 vstf.bundle.mjs"
+    }
+  ]
+}

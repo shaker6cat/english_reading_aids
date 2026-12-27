@@ -19,3 +19,7 @@ npm-debug.log*
 .idea/
 .vscode/
 *.swp
+
+# 测试用 bundle（由 node test/build-bundles.mjs 从 src/ 现场构建）
+test/cases/*.bundle.mjs
+test/cases/dom.bundle.mjs

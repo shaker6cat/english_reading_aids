@@ -1,0 +1,54 @@
+{
+  "project": "english_reading",
+  "updated_at": "2026-12-27T19:50:00+08:00",
+  "current_stage": "S0",
+  "stage_status": "in_progress",
+  "stage_goal": "准备：建立可复跑的门禁与用例基座，产出干净基线提交，再进入 S1 修 D1",
+  "allowed_files": [],
+  "forbidden_changes": [
+    "src/ 下任何源码（S0 阶段不改源码）",
+    "src/lib/segment.ts",
+    "渲染 STAGE 顺序锁与 await 结构",
+    "src/lib/mutex.ts 互斥规则表与 PRESET_FEATURES",
+    "styles.css 视觉定义",
+    "manifest.json 的 version / id / minAppVersion",
+    "测试笔记正文",
+    "vault 内 .obsidian/plugins/english-reading 以外的路径"
+  ],
+  "gate": {
+    "fast": { "status": "pass", "last_run": "2026-12-27T19:46:00+08:00", "detail": "typecheck 通过；试构建 360649 字节；external 正常；无 CodeMirror 副本" },
+    "full": { "status": "pass", "last_run": "2026-12-27T19:46:00+08:00", "detail": "T0 3 项 + T1 15 用例 / 726 断言 / 24.4s，bundle 从零现场构建" }
+  },
+  "test_assets": {
+    "cases_total": 15,
+    "cases_active": 15,
+    "cases_legacy": 0,
+    "asserts_total": 726,
+    "bundle_builder": "test/build-bundles.mjs",
+    "manifest": "test/manifest.json",
+    "symbols": "test/symbols.json",
+    "entry": "test/entries/pos-entry.ts",
+    "artifact_policy": "test/cases/*.bundle.mjs 由构建现场产出，已加入 .gitignore，不入库"
+  },
+  "s0_checklist": [
+    { "item": ".marvisrules.md 项目级约束落地", "done": true },
+    { "item": "gate.sh fast/full 实跑验证", "done": true },
+    { "item": "T1 用例全部入库且自包含（bundle 现场构建）", "done": true },
+    { "item": "测试与源码语义漂移清理（features-smoke maxPrefix 断言）", "done": true },
+    { "item": "CDP 封装补齐 console_capture / network_capture / mutation_timeline / frames_snapshot / screenshot / metrics / reload_plugin", "done": false },
+    { "item": "干净基线提交（当前工作区有未提交改动与未跟踪文件）", "done": false }
+  ],
+  "blocked": [
+    {
+      "id": "BLK-1",
+      "item": "git worktree 并行隔离",
+      "reason": "仓库仅 1 次提交，工作区存在大量未提交/未跟踪改动，无干净基线可切出隔离目录",
+      "unblock": "先完成基线提交（需用户授权），再 git worktree add"
+    }
+  ],
+  "next_action": "向用户请求基线提交授权：确认 .gitignore 与不入库产物边界后，先 commit 现状作为基线，再补 CDP 封装，然后进入 S1 修 D1（F3 缩进全局失效）",
+  "notes": [
+    "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
+    "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。"
+  ]
+}

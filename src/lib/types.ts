@@ -83,23 +83,45 @@ export interface BionicSettings {
   minWordLength: number;
 }
 
-/** F2 Beeline 色标。 */
+/** F2 Beeline 色标：块内按词序在色相通道上线性插值，形成「从暖到冷」的进度引导。 */
 export interface BeelineSettings {
+  /** 起点色相（度，0–360），块内第一个词取此值。 */
+  hueStart: number;
+  /** 终点色相（度，0–360），块内最后一个词取此值。 */
+  hueEnd: number;
+  /** 饱和度（百分比，0–100）。 */
+  saturation: number;
+  /** 亮度（百分比，0–100）。 */
+  lightness: number;
+  /** true：句子边界复位到起点色相；false：跨句继续推进。 */
+  resetPerSentence: boolean;
+  /** 旧版首尾色标，仅用于兼容既有 data.json 与 §5.2 CSS 变量，不参与渲染。 */
   colorA: string;
   colorB: string;
+}
+
+/** F1 四类实词的独立开关：任意一类关闭后该类词不再生成 span。 */
+export interface PosClassToggles {
+  noun: boolean;
+  verb: boolean;
+  adj: boolean;
+  adv: boolean;
 }
 
 /** F1 词性高亮参数。 */
 export interface PosSettings {
   scope: PosScope;
   colorize: boolean;
+  /** 四类实词是否单独着色（§5.1 只对实词着色，此处再按类细分）。 */
+  classes: PosClassToggles;
+  /** 是否标注功能词（冠词 / 介词 / 连词 / 代词 / 助动词），默认关闭以保持阅读干净。 */
+  markFunctionWords: boolean;
 }
 
-/** F3 意群断句参数。 */
+/** F3 意群断句参数（只保留真正影响切块结果的词数窗口；行距由 styles.css 决定）。 */
 export interface ChunkSettings {
   maxWordsPerChunk: number;
   minWordsPerChunk: number;
-  gap: string;
 }
 
 /** F4 专注遮罩参数。 */
@@ -126,9 +148,22 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   preset: 'scan',
   features: { bionic: true, focus: true, beeline: false, pos: false, chunk: false },
   bionic: { ratio: 0.42, mode: 'weight', maxPrefix: 5, minWordLength: 3 },
-  beeline: { colorA: '#1a1a1a', colorB: '#8fa6c4' },
-  pos: { scope: 'content', colorize: true },
-  chunk: { maxWordsPerChunk: 6, minWordsPerChunk: 2, gap: '0.8em' },
+  beeline: {
+    hueStart: 35,
+    hueEnd: 210,
+    saturation: 65,
+    lightness: 45,
+    resetPerSentence: false,
+    colorA: '#1a1a1a',
+    colorB: '#8fa6c4',
+  },
+  pos: {
+    scope: 'content',
+    colorize: true,
+    classes: { noun: true, verb: true, adj: true, adv: true },
+    markFunctionWords: false,
+  },
+  chunk: { maxWordsPerChunk: 6, minWordsPerChunk: 2 },
   focus: { dimLevel: 0.3, progressive: false, disableInEditor: true },
   editorSupport: false,
 };
@@ -143,7 +178,12 @@ export function createDefaultSettings(): PluginSettings {
     features: { ...DEFAULT_SETTINGS.features },
     bionic: { ...DEFAULT_SETTINGS.bionic },
     beeline: { ...DEFAULT_SETTINGS.beeline },
-    pos: { ...DEFAULT_SETTINGS.pos },
+    pos: {
+      scope: DEFAULT_SETTINGS.pos.scope,
+      colorize: DEFAULT_SETTINGS.pos.colorize,
+      classes: { ...DEFAULT_SETTINGS.pos.classes },
+      markFunctionWords: DEFAULT_SETTINGS.pos.markFunctionWords,
+    },
     chunk: { ...DEFAULT_SETTINGS.chunk },
     focus: { ...DEFAULT_SETTINGS.focus },
     editorSupport: DEFAULT_SETTINGS.editorSupport,

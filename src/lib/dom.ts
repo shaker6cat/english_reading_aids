@@ -128,17 +128,18 @@ export function forEachTextNode(root: Node, cb: (n: Text) => void): void {
 
 /**
  * 在单个 Text 节点内按字符偏移 [from, to) 包裹 `<span class="cls">`。
- * 越界自动裁剪；空区间或空 class 直接返回，不产生任何 DOM 变更。
+ * 越界自动裁剪；空区间或空 class 直接返回 null，不产生任何 DOM 变更。
+ * 返回值：新建的 span（调用方可继续写入 inline style 等属性）；未发生包裹时返回 null。
  */
-export function wrapRange(node: Text, from: number, to: number, cls: string): void {
-  if (!node || !cls) return;
+export function wrapRange(node: Text, from: number, to: number, cls: string): HTMLSpanElement | null {
+  if (!node || !cls) return null;
   const doc = node.ownerDocument;
-  if (!doc) return;
+  if (!doc) return null;
 
   const length = node.data.length;
   const start = Math.max(0, Math.min(Math.floor(from), length));
   const end = Math.max(start, Math.min(Math.floor(to), length));
-  if (end <= start) return;
+  if (end <= start) return null;
 
   // 先切出 [start, length)，再从中切出 [0, end - start)，剩余部分即目标区间
   let target: Text = node;
@@ -151,9 +152,10 @@ export function wrapRange(node: Text, from: number, to: number, cls: string): vo
   span.setAttribute('data-rdx', 'wrap');
 
   const parent = target.parentNode;
-  if (!parent) return;
+  if (!parent) return null;
   parent.insertBefore(span, target);
   span.appendChild(target);
+  return span;
 }
 
 /** 移除 root 内所有 `rdx-` 前缀的包裹 span 并合并相邻文本节点，还原原始 DOM。 */
@@ -182,4 +184,95 @@ export function clearWraps(root: Element): void {
   }
 
   for (const parent of dirtyParents) parent.normalize();
+}
+
+/* ---------------------- 纯文本 offset ↔ DOM 节点映射 ---------------------- */
+
+/** 一个参与排版的文本节点，以及它在纯文本流中的区间（[start, end)）。 */
+export interface TextNodeRef {
+  node: Text;
+  /** 该节点首字符在纯文本流中的下标。 */
+  start: number;
+  /** 该节点末字符之后的下标（不含）。 */
+  end: number;
+}
+
+/** 纯文本流与其对应的文本节点序列。 */
+export interface TextRefs {
+  /** 按文档顺序拼接的纯文本（保留节点内的原始字符，包括空白）。 */
+  text: string;
+  refs: TextNodeRef[];
+}
+
+/**
+ * 按文档顺序收集 root 下的文本节点，并累加出「纯文本 offset → 文本节点」的映射。
+ * 与 forEachTextNode 的区别：这里**保留纯空白节点**，因为 F3 需要逐字符还原原文的字符流
+ * （空白同样是 offset 的一部分）；排除区（C7）内的文本仍然整体跳过。
+ */
+export function collectTextRefs(root: Node): TextRefs {
+  const refs: TextNodeRef[] = [];
+  let text = '';
+  if (!root) return { text, refs };
+
+  const push = (node: Text): void => {
+    const data = node.data;
+    if (!data) return;
+    const start = text.length;
+    text += data;
+    refs.push({ node, start, end: start + data.length });
+  };
+
+  if (root.nodeType === 3) {
+    const self = root as Text;
+    const parent = self.parentElement;
+    if (!parent || !isExcluded(parent)) push(self);
+    return { text, refs };
+  }
+
+  const doc = root.nodeType === 9 ? (root as Document) : root.ownerDocument;
+  if (!doc) return { text, refs };
+
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */, {
+    acceptNode(node: Node): number {
+      const el = (node as Text).parentElement;
+      if (!el || isExcluded(el)) return 2 /* FILTER_REJECT */;
+      return 1 /* FILTER_ACCEPT */;
+    },
+  });
+
+  let current = walker.nextNode();
+  while (current) {
+    push(current as Text);
+    current = walker.nextNode();
+  }
+  return { text, refs };
+}
+
+/** offset 在文本节点内的落点。 */
+export interface TextOffsetHit {
+  ref: TextNodeRef;
+  /** 相对该节点起始的字符偏移。 */
+  offset: number;
+}
+
+/**
+ * 把纯文本 offset 映射到具体文本节点与节点内偏移。
+ * offset 落在两节点交界处时返回后一节点的起点；越界返回 null。
+ */
+export function locateTextOffset(refs: TextNodeRef[], offset: number): TextOffsetHit | null {
+  if (!refs || refs.length === 0) return null;
+  if (!Number.isFinite(offset)) return null;
+
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i];
+    if (offset < ref.start) continue;
+    if (offset < ref.end) return { ref, offset: offset - ref.start };
+    // offset === ref.end：若恰为下一节点起点，交由下一节点承接
+    if (offset === ref.end) {
+      const next = refs[i + 1];
+      if (next && next.start === offset) continue;
+      return { ref, offset: ref.end - ref.start };
+    }
+  }
+  return null;
 }

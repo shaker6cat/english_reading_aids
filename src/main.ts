@@ -9,12 +9,21 @@
 //      开关同样镜像到该容器，因为 styles.css 的选择器要求这些属性与 data-rdx="on" 处于同一元素（C6）。
 //   4. 关闭、切换预设、卸载都走「先清理旧效果 → 再应用新效果」的原子流程，DOM 完全还原（C9）。
 
-import { Notice, Plugin } from 'obsidian';
-import type { FeatureToggles, PluginSettings } from './lib/types';
-import { createDefaultSettings } from './lib/types';
+import { MarkdownView, Notice, Plugin } from 'obsidian';
+import type { MarkdownPostProcessorContext } from 'obsidian';
+import type { ChunkSettings, FeatureToggles, PluginSettings } from './lib/types';
+import { BLOCK_CACHE_CAPACITY, createDefaultSettings } from './lib/types';
+import type { Analyzer } from './lib/pos-analyzer';
+import { CachedAnalyzer, loadAnalyzer } from './lib/pos-analyzer';
 import { clearWraps, forEachTextNode, isExcluded } from './lib/dom';
+import { resolveFeatures } from './lib/planner';
+import { FEATURE_LABEL, applyFeatureToggle, describeViolations, normalizeFeatures } from './lib/mutex';
 import { applyBionic, clearBionic } from './features/bionic';
+import { applyBeeline, clearBeeline } from './features/beeline';
+import { applyChunk, applyChunkAsync, clearChunk } from './features/chunk';
+import { HttpBreakProvider } from './lib/vstf';
 import { applyFocus, clearFocus, installFocusInteraction } from './features/focus';
+import { applyPos, clearPos } from './features/pos';
 import { PRESET_ORDER, RdSettingsTab, applyPreset, sanitizeFeatures } from './settings';
 import type { RdSettingsHost } from './settings';
 
@@ -41,8 +50,31 @@ const PREVIEW_SELECTOR = '.markdown-preview-view';
 const SIZER_SELECTOR = '.markdown-preview-sizer';
 const EDITOR_SELECTOR = '.cm-editor';
 
-/** P1 阶段实际参与渲染的效果（F1 / F2 / F3 属 P2 / P3）。 */
-const P1_FEATURES: Array<keyof FeatureToggles> = ['bionic', 'focus'];
+/** F3 意群阶梯缩进引擎：'rule' = 内置规则引擎，'service' = 本地 HTTP 服务引擎。 */
+type ChunkEngine = 'rule' | 'service';
+
+/** F3 仅在阅读视图可用：编辑模式（source / live preview）下的悬停提示。 */
+const CHUNK_READING_ONLY_HINT = '仅阅读视图可用';
+
+/**
+ * 规则引擎分支下重探本地服务的节流间隔（ms）。
+ * 场景：Obsidian 先启动、spaCy 服务后启动；不重探则整场会话被固化为规则引擎。
+ * 间隔取值需远大于探活 TTL（30s），避免每次渲染都打扰 /health。
+ *
+ * 已知限制（有意为之）：恢复完全由渲染事件驱动，不加 setInterval 定时自恢复。
+ * 因此用户静止（不再触发任何渲染）期间即使服务恢复，引擎也要等下一次渲染才会切回服务引擎。
+ */
+const ENGINE_REPROBE_MS = 60_000;
+
+/** 失败态强制探活的独立限频（ms）。
+ * 场景：/health 正常但 /candidates 持续失败（服务半死），此时每次渲染都会出现真实请求失败。
+ * 该探活与上面的引擎重探窗口无关（后者只管「规则 → 服务」的升级），若不单独限频，
+ * 失败态会退化为「每次渲染都打一次 /health」。取 5s：既压住密度，又让真掉线在一个窗口内完成降级。
+ */
+const HEALTH_PROBE_MIN_MS = 5_000;
+
+/** P1 阶段实际参与渲染的效果（F1 / F2 / F3 / F4 / F5 全部就位）。 */
+const P1_FEATURES: Array<keyof FeatureToggles> = ['beeline', 'bionic', 'chunk', 'focus', 'pos'];
 
 /** 取异步帧调度器：优先宿主 window 的 rAF，其次全局 rAF，最后退化为 16ms 定时器。 */
 function rafOf(anchor: Node | null): (cb: () => void) => void {
@@ -111,7 +143,8 @@ function mergeSettings(base: PluginSettings, patch: Partial<PluginSettings> | nu
     out.focus = { ...base.focus, ...patch.focus };
   }
 
-  out.features = sanitizeFeatures(out.features);
+  // 互斥规范化不在这里做：由 loadSettings 调用 normalizeFeatures 统一处理，
+  // 以便收集「本次修正了哪些项」并写回 data.json + 用 Notice 告知用户。
   return out;
 }
 
@@ -131,6 +164,36 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
   /** 帧令牌：清理后令牌自增，使已排队的回调失效。 */
   private frameToken = 0;
   private refreshScheduled = false;
+  /** F1 分析器（懒加载 + 块级缓存）；未启用 F1 时始终为 null，启动开销为 0。 */
+  private posAnalyzer: Analyzer | null = null;
+  /** 分析器加载中标记，避免同一帧内多次重复触发动态 import。 */
+  private posAnalyzerLoading: Promise<Analyzer | null> | null = null;
+
+  /**
+   * F3 运行态开关（key = 笔记 sourcePath）。
+   * 只存在于内存：不进 data.json、不写 saveData，Obsidian 重启后自然清零（默认关闭）。
+   */
+  private chunkSession = new Map<string, boolean>();
+  /** 笔记 ↔ 容器映射：让「只刷新单篇笔记」成为可能。 */
+  private noteContainers = new Map<string, HTMLElement>();
+  /** 容器 → 笔记路径反查表（post processor 未带 sourcePath 时的兜底通道）。 */
+  private containerPaths = new WeakMap<HTMLElement, string>();
+  /** F3 当前引擎（默认规则引擎；探测到本地服务后切换）。 */
+  private chunkEngine: ChunkEngine = 'rule';
+  /**
+   * F3 服务引擎 provider（插件级单例）：
+   * 规划缓存挂在实例上，切笔记 / 切块 / 重排都复用同一份缓存，未改动段落直接命中、0 次 POST /candidates。
+   * 卸载时置 null 释放（缓存不落盘）。
+   */
+  private chunkProvider: HttpBreakProvider | null = null;
+  /** 规则引擎分支下「服务重探」的节流时间戳（ms）；0 表示本次会话尚未重探过。 */
+  private engineReprobeAt = 0;
+  /** 服务引擎分支下「失败态强制探活」的节流时间戳（ms）；与 engineReprobeAt 相互独立。 */
+  private healthProbeAt = 0;
+  /** 渲染代次：每次清理都自增，异步流程据此丢弃对已失效 DOM 的写入（C9 取消保护）。 */
+  private renderEpoch = 0;
+  /** F3 运行态按钮（状态栏）：阅读视图可点，编辑模式置灰。 */
+  private chunkBtnEl: HTMLElement | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -141,19 +204,62 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.addSettingTab(new RdSettingsTab(this.app, this));
 
     // C1：Reading View 唯一渲染入口；§8 P1 门禁——不注册 editor extension，不触碰 CM6。
-    this.registerMarkdownPostProcessor((el) => this.onPostProcess(el));
+    // context.sourcePath 是「按笔记会话级开关」的唯一身份来源，必须向下传递（原来被丢弃）。
+    this.registerMarkdownPostProcessor((el, context) => this.onPostProcess(el, context));
 
     this.registerCommands();
+    this.registerViewEvents();
 
     this.statusEl = this.addStatusBarItem();
     this.registerDomEvent(this.statusEl, 'click', () => {
       void this.toggleAll();
     });
 
+    // F3 运行态按钮：阅读视图下可切换（激活高亮），编辑模式下置灰（仅阅读视图可用）。
+    this.chunkBtnEl = this.addStatusBarItem();
+    this.chunkBtnEl.classList.add('rdx-chunk-btn');
+    this.registerDomEvent(this.chunkBtnEl, 'click', () => {
+      void this.toggleChunkForActiveNote();
+    });
+    this.updateChunkButton();
+
     this.syncRoot();
     this.updateStatus();
+    // F3 引擎探测：本地服务就绪则走服务，否则降级到规则引擎并在状态栏显示「引擎：规则」。
+    void this.detectChunkEngine();
     // 插件启用前已经渲染好的阅读视图不会重跑 post processor，这里统一补一次渲染。
     this.refresh();
+  }
+
+  /**
+   * 探测本地断句服务（127.0.0.1:8765/health）。
+   * 未就绪时保持规则引擎，保证 F3 永远可用（服务不可用不阻塞阅读）。
+   */
+  private async detectChunkEngine(): Promise<void> {
+    let engine: ChunkEngine = 'rule';
+    try {
+      const provider = this.getChunkProvider();
+      const ready = await provider.probe();
+      engine = ready === true ? 'service' : 'rule';
+    } catch {
+      engine = 'rule';
+    }
+    this.setChunkEngine(engine);
+  }
+
+  /** 取插件级 provider 单例（懒创建）：缓存随插件生命周期存活，卸载即释放。 */
+  private getChunkProvider(): HttpBreakProvider {
+    if (!this.chunkProvider) this.chunkProvider = new HttpBreakProvider();
+    return this.chunkProvider;
+  }
+
+  /** 切换 F3 引擎并同步状态栏 / F3 按钮提示（两者的文案都带引擎口径）。
+   *  引擎未变时也照常刷新：调用方（如 detectChunkEngine）无需再各自补一次 updateStatus / updateChunkButton。
+   */
+  private setChunkEngine(engine: ChunkEngine): void {
+    this.chunkEngine = engine;
+    this.updateStatus();
+    this.updateChunkButton();
   }
 
   onunload(): void {
@@ -162,7 +268,14 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.enabled = false;
     this.clearResidual();
     this.syncRoot();
+    // F3 会话态随之清零（本就不落盘）。
+    this.chunkSession.clear();
+    this.noteContainers.clear();
+    // 服务引擎 provider 一并释放：规划缓存不跨插件生命周期存活。
+    if (this.chunkProvider) this.chunkProvider.clearCache();
+    this.chunkProvider = null;
     this.statusEl = null;
+    this.chunkBtnEl = null;
   }
 
   // ---------------------------------------------------------------- 宿主契约
@@ -177,7 +290,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.refreshScheduled = true;
     nextFrame(null).then(() => {
       this.refreshScheduled = false;
-      this.renderAll();
+      void this.renderAll();
     });
   }
 
@@ -185,26 +298,230 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
 
   /**
    * 单块渲染入口（registerMarkdownPostProcessor）。
-   * P1 管线：STAGE 0 extract → STAGE 2 decorate-w（F5）→ STAGE 5 visibility（F4）。
+   * P1 管线：STAGE 0 extract → STAGE 1.5 color（F2）→ STAGE 1.6 color（F1）→
+   * STAGE 2 decorate-w（F5）→ STAGE 3 layout（F3）→ STAGE 5 visibility（F4）。
+   * 互斥裁决集中在 resolveFeatures：F2 开启时 F5 / F1 被压制（F3 已正交，不再被压制），
+   * 因此不会出现「先包裹 F5 再被 F2 覆盖」的脏 DOM。
+   * F3 是否渲染改由「该块所属笔记的运行态」决定（chunkSession[sourcePath]）。
    */
-  private async onPostProcess(el: HTMLElement): Promise<void> {
+  private async onPostProcess(el: HTMLElement, context?: MarkdownPostProcessorContext): Promise<void> {
     if (!el) return;
     // §8 P1：只处理 Reading View；Live Preview 的 DOM 归 CM6 所有（§2.9），此处不介入。
     if (el.closest(EDITOR_SELECTOR)) return;
     if (!this.enabled) return;
 
+    // 笔记身份：post processor 的 sourcePath 是「单篇会话级开关」的唯一来源。
+    const container = resolveContainer(el);
+    const sourcePath = this.resolveSourcePath(context, container);
+    if (container && sourcePath) this.bindContainer(container, sourcePath);
+
+    // C9 取消保护：任何 await 之后都必须复核「插件仍启用 / 节点仍在文档 / 代次未变」。
+    const epoch = this.renderEpoch;
+
     // STAGE 0 extract：按 C7 排除区过滤，统计本块可标注文本节点。
     const count = this.extract(el);
     if (count > 0) {
       await nextFrame(el); // §4：STAGE 0 之后等待一帧
+      if (this.isRenderStale(el, epoch)) return;
+
+      const eff = resolveFeatures(this.settings.features, this.settings.bionic.mode);
+
+      // STAGE 1.5 color：F2 必须在 F5 之前（§4 顺序锁 + color 通道独占）。
+      if (eff.beeline) applyBeeline(el, this.settings.beeline);
+      else clearBeeline(el);
+
+      // STAGE 1.6 color：F1 词性高亮。必须在 F5 之前——F5 会把单词拆成「前缀 + 后缀」两个
+      // 文本节点，跨节点的词无法整词包裹；先 F1 再 F5 可保证词边界完整。
+      // 被裁决压制（F2 开启 / F5 处于 color 模式）时 eff.pos 为 false，此处只做还原、不写入。
+      if (eff.pos) {
+        const analyzer = await this.ensurePosAnalyzer();
+        if (this.isRenderStale(el, epoch)) return;
+        if (analyzer) applyPos(el, analyzer, this.settings.pos);
+        else clearPos(el);
+      } else {
+        clearPos(el);
+      }
 
       // STAGE 2 decorate-w：F5 必须先于一切改变字宽的效果（§4 顺序锁）。
-      if (this.settings.features.bionic) applyBionic(el, this.settings.bionic);
+      if (eff.bionic) applyBionic(el, this.settings.bionic);
       else clearBionic(el);
+
+      // STAGE 3 layout：F3 意群阶梯缩进必须晚于 F5（F5 会拆散文本节点，需在其后定位 offset）、
+      // 早于 F4（F4 最后执行）。判定依据是容器所属笔记的运行态，不是全局 features.chunk。
+      if (this.isChunkEnabledForContainer(container)) await this.applyChunkTo(el);
+      else clearChunk(el);
     }
 
     // STAGE 5 visibility：F4 必须最后执行；容器级应用，跨块合并到同一帧并等待一帧后落地。
     this.scheduleVisibility(el);
+    // 单块渲染完成后刷新运行态按钮（阅读视图下应可点、编辑模式下应置灰）。
+    this.updateChunkButton();
+    this.updateStatus();
+  }
+
+  /** F3 渲染入口：service 引擎走异步 provider（内部逐块降级到规则），否则走规则引擎。 */
+  private async applyChunkTo(root: HTMLElement): Promise<void> {
+    if (this.chunkEngine === 'service') {
+      await this.applyChunkByService(root);
+      return;
+    }
+
+    // 规则引擎分支：节流重探本地服务（默认 60s 一次），服务晚于 Obsidian 启动时可自助恢复。
+    // 重探在 STAGE 3 内 await 完成，保证「先 F3 后 F4」的顺序锁不被异步重排打破。
+    // R3：先重探、再按结果二选一切块。升级成功时直接以服务引擎产出，不再「规则切一次 + 服务再切一次」，
+    // 消除引擎升级瞬间对同一容器的重复重排（闪动 + 双倍工作量 + 重复候选请求）。
+    if (this.consumeEngineReprobeSlot()) {
+      const ready = await this.getChunkProvider().probe(true);
+      if (ready && root.isConnected) {
+        this.setChunkEngine('service');
+        await this.applyChunkByService(root);
+        return;
+      }
+    }
+    applyChunk(root, this.settings.chunk);
+  }
+
+  /**
+   * 服务引擎分支：把真实请求失败计数透出给引擎状态。
+   * 探活缓存 TTL 30s 会让「刚掉线」仍返回旧 ok，因此一旦有真实请求失败就强制重探一次，
+   * 重探仍不可用则把引擎降级为规则并刷新状态栏（真失败优先于探活缓存）。
+   */
+  private async applyChunkByService(root: HTMLElement): Promise<void> {
+    const provider = this.getChunkProvider();
+    let failures = 0;
+    const observed = {
+      sync: async (text: string, settings: ChunkSettings) => {
+        try {
+          return await provider.sync(text, settings);
+        } catch (error) {
+          failures += 1;
+          throw error;
+        }
+      },
+      // R2：预取失败也是「服务真实不可用」的证据（整体计 1 次，不按块数放大，避免单块偶发失败被放大成整篇降级）。
+      prefetch: async (texts: readonly string[], settings: ChunkSettings) => {
+        try {
+          const filled = await provider.prefetch(texts, settings);
+          if (provider.prefetchFailures > 0) failures += 1;
+          return filled;
+        } catch (error) {
+          failures += 1;
+          throw error;
+        }
+      },
+    };
+    await applyChunkAsync(root, this.settings.chunk, observed);
+    if (failures === 0) return;
+    // R1：失败态强制探活接独立限频（与 engineReprobeAt 的升级窗口无关），失败态 /health 密度 ≤ 1 次/窗口。
+    if (this.consumeHealthProbeSlot() && (await provider.probe(true))) return;
+    // 窗口内不再重复探活时按「服务不可用」处理：降级延迟最坏不超过一个 HEALTH_PROBE_MIN_MS 窗口。
+    // 降级同时记账重探时间，避免「刚降级就立刻再探一次」造成连续两次 /health。
+    this.engineReprobeAt = Date.now();
+    this.setChunkEngine('rule');
+  }
+
+  /** 失败态强制探活节流：命中窗口返回 false（本次渲染不探活），否则记账并返回 true。 */
+  private consumeHealthProbeSlot(): boolean {
+    const now = Date.now();
+    if (this.healthProbeAt !== 0 && now - this.healthProbeAt < HEALTH_PROBE_MIN_MS) return false;
+    this.healthProbeAt = now;
+    return true;
+  }
+
+  /** 重探节流：命中窗口返回 false（本次渲染不探活），否则记账并返回 true。 */
+  private consumeEngineReprobeSlot(): boolean {
+    const now = Date.now();
+    if (this.engineReprobeAt !== 0 && now - this.engineReprobeAt < ENGINE_REPROBE_MS) return false;
+    this.engineReprobeAt = now;
+    return true;
+  }
+
+  /** 解析该块所属笔记的 sourcePath：优先 post processor context，其次容器反查表。 */
+  private resolveSourcePath(
+    context: MarkdownPostProcessorContext | undefined,
+    container: HTMLElement | null
+  ): string {
+    const direct = context && typeof context.sourcePath === 'string' ? context.sourcePath : '';
+    if (direct) return direct;
+    if (container) {
+      const known = this.containerPaths.get(container);
+      if (known) return known;
+    }
+    return '';
+  }
+
+  /** 按笔记路径取容器：优先映射表，其次回落到「激活 MarkdownView 的阅读视图容器」。 */
+  private containerOfNote(sourcePath: string): HTMLElement | null {
+    const mapped = this.noteContainers.get(sourcePath);
+    if (mapped && mapped.isConnected) return mapped;
+    const view = this.activeMarkdownView();
+    const file = view ? view.file : null;
+    if (!view || !file || file.path !== sourcePath) return null;
+    const root = view.containerEl ?? null;
+    if (!root) return null;
+    const sizer = root.querySelector<HTMLElement>(SIZER_SELECTOR);
+    return sizer ?? root.querySelector<HTMLElement>(PREVIEW_SELECTOR);
+  }
+
+  /** 建立「笔记 ↔ 容器」双向映射（WeakMap 反查 + Map 正查）。 */
+  private bindContainer(container: HTMLElement, sourcePath: string): void {
+    this.containerPaths.set(container, sourcePath);
+    this.noteContainers.set(sourcePath, container);
+  }
+
+  /** C9 取消保护：插件被关闭、节点脱离文档、或渲染代次已变，都视为过期写入。 */
+  private isRenderStale(el: HTMLElement, epoch: number): boolean {
+    if (!this.enabled) return true;
+    if (epoch !== this.renderEpoch) return true;
+    return !el.isConnected;
+  }
+
+  /** 取当前激活的 MarkdownView（编辑器 / 阅读视图都算），取不到返回 null。 */
+  private activeMarkdownView(): MarkdownView | null {
+    try {
+      const ctor = MarkdownView as unknown;
+      if (typeof ctor !== 'function') return null;
+      const app = this.app as unknown as {
+        workspace?: { getActiveViewOfType?: (type: unknown) => unknown };
+      };
+      const ws = app && app.workspace ? app.workspace : null;
+      if (!ws || typeof ws.getActiveViewOfType !== 'function') return null;
+      const view = ws.getActiveViewOfType(ctor);
+      return view instanceof MarkdownView ? view : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 当前笔记的 sourcePath（无激活 MarkdownView 时返回空串）。 */
+  private activeNotePath(): string {
+    const view = this.activeMarkdownView();
+    const file = view ? view.file : null;
+    return file && typeof file.path === 'string' ? file.path : '';
+  }
+
+  /** 当前 leaf 是否处于阅读视图（preview）。 */
+  private isReadingViewActive(): boolean {
+    const view = this.activeMarkdownView();
+    if (!view) return false;
+    try {
+      const mode = typeof view.getMode === 'function' ? view.getMode() : '';
+      return mode === 'preview';
+    } catch {
+      return false;
+    }
+  }
+
+  /** 按笔记路径读 F3 运行态（不存在即关闭）。 */
+  private isChunkEnabledForPath(path: string): boolean {
+    if (!path) return false;
+    return this.chunkSession.get(path) === true;
+  }
+
+  /** 按容器读 F3 运行态：先反查容器所属笔记，再读会话态。 */
+  private isChunkEnabledForContainer(container: HTMLElement | null): boolean {
+    if (!container) return false;
+    return this.isChunkEnabledForPath(this.containerPaths.get(container) ?? '');
   }
 
   /** STAGE 0：收集可标注文本节点数量（排除区内的文本一律跳过，C7）。 */
@@ -259,42 +576,144 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     }
   }
 
-  /** 整篇重建：先清理一切旧效果，再按当前配置重新应用（§5.6 原子切换）。 */
-  private renderAll(): void {
-    this.teardownAll();
+  /**
+   * F1 分析器懒加载入口：只有 F1 真正参与渲染时才会走到这里，
+   * 关闭 F1 时 `loadAnalyzer()` 不会被调用，引擎代码不参与启动开销（§5.1 懒加载要求）。
+   * 返回 null 表示加载失败（此时保持原 DOM，不产生任何词性 span）。
+   */
+  private ensurePosAnalyzer(): Promise<Analyzer | null> {
+    if (this.posAnalyzer) return Promise.resolve(this.posAnalyzer);
+    if (this.posAnalyzerLoading) return this.posAnalyzerLoading;
 
-    const containers = this.collectContainers();
-    if (this.enabled) {
-      const bionicOn = this.settings.features.bionic;
-
-      // STAGE 2 decorate-w：一次性覆盖整篇（applyBionic 幂等，先清后包）。
-      for (let i = 0; i < containers.length; i += 1) {
-        const container = containers[i];
-        if (bionicOn) applyBionic(container, this.settings.bionic);
-        else clearBionic(container);
-      }
-      this.syncRoot();
-
-      // STAGE 5 visibility：F4 最后执行，逐容器排队并等待一帧落地。
-      if (this.settings.features.focus) {
-        for (let i = 0; i < containers.length; i += 1) this.scheduleVisibility(containers[i]);
-      }
-    }
-
-    this.syncRoot();
-    this.updateStatus();
+    const pending = loadAnalyzer()
+      .then((inner: Analyzer) => {
+        const cached = new CachedAnalyzer(inner, BLOCK_CACHE_CAPACITY);
+        this.posAnalyzer = cached;
+        this.posAnalyzerLoading = null;
+        return cached as Analyzer | null;
+      })
+      .catch((error: unknown) => {
+        console.warn('[english-reading] F1 引擎加载失败，本次不标注词性：', error);
+        this.posAnalyzerLoading = null;
+        return null;
+      });
+    this.posAnalyzerLoading = pending;
+    return pending;
   }
 
-  /** 收集当前所有 Reading View 的容器级 root（存在 sizer 时以其为块容器）。 */
+  /** 整篇重建：先清理一切旧效果，再按当前配置重新应用（§5.6 原子切换）。 */
+  private async renderAll(): Promise<void> {
+    this.teardownAll();
+    if (this.enabled) await this.renderContainers(this.collectContainers());
+    this.syncRoot();
+    this.updateStatus();
+    this.updateChunkButton();
+  }
+
+  /**
+   * 单篇重建：只清理并重建「指定笔记」的容器，其他已打开笔记的 DOM 完全不动。
+   * 找不到容器时只刷新 UI 状态，不报错（笔记可能尚未进入阅读视图）。
+   */
+  private async renderNote(sourcePath: string): Promise<void> {
+    const container = sourcePath ? this.containerOfNote(sourcePath) : null;
+    if (!container) {
+      this.syncRoot();
+      this.updateStatus();
+      this.updateChunkButton();
+      return;
+    }
+    this.renderEpoch += 1; // 使在途的旧渲染失效，避免旧写入覆盖新结果（C9）。
+    this.teardownContainers([container]);
+    await this.renderContainers([container]);
+    this.syncRoot();
+    this.updateStatus();
+    this.updateChunkButton();
+  }
+
+  /**
+   * 对给定容器执行 STAGE 1.5 → 3 → 5。
+   * 互斥裁决只在此处求值一次；epoch 在 await 前后比对，过期则整批放弃写入。
+   */
+  private async renderContainers(containers: HTMLElement[]): Promise<void> {
+    if (!this.enabled || containers.length === 0) return;
+    const epoch = this.renderEpoch;
+
+    const eff = resolveFeatures(this.settings.features, this.settings.bionic.mode);
+    const analyzer = eff.pos ? await this.ensurePosAnalyzer() : null;
+    if (!this.enabled || epoch !== this.renderEpoch) return;
+
+    // STAGE 1.5 color：F2 在 F5 之前（applyBeeline 幂等，先清后着）。
+    for (let i = 0; i < containers.length; i += 1) {
+      if (eff.beeline) applyBeeline(containers[i], this.settings.beeline);
+      else clearBeeline(containers[i]);
+    }
+
+    // STAGE 1.6 color：F1 全篇词性标注，仍在 F5 之前（保证词边界未被 F5 拆散）。
+    for (let i = 0; i < containers.length; i += 1) {
+      const container = containers[i];
+      if (eff.pos && analyzer) applyPos(container, analyzer, this.settings.pos);
+      else clearPos(container);
+    }
+
+    // STAGE 2 decorate-w：一次性覆盖整篇（applyBionic 幂等，先清后包）。
+    for (let i = 0; i < containers.length; i += 1) {
+      const container = containers[i];
+      if (eff.bionic) applyBionic(container, this.settings.bionic);
+      else clearBionic(container);
+    }
+
+    // STAGE 3 layout：F3 逐容器按「该容器所属笔记的运行态」判定，不读全局 features.chunk。
+    for (let i = 0; i < containers.length; i += 1) {
+      const container = containers[i];
+      if (this.isChunkEnabledForContainer(container)) await this.applyChunkTo(container);
+      else clearChunk(container);
+    }
+    if (!this.enabled || epoch !== this.renderEpoch) return;
+
+    // STAGE 5 visibility：F4 最后执行，逐容器排队并等待一帧落地。
+    if (this.settings.features.focus) {
+      for (let i = 0; i < containers.length; i += 1) this.scheduleVisibility(containers[i]);
+    }
+  }
+
+  /** 收集当前所有 Reading View 的容器级 root（含 popout 窗口；存在 sizer 时以其为块容器）。 */
   private collectContainers(): HTMLElement[] {
     const out: HTMLElement[] = [];
-    if (typeof document === 'undefined') return out;
-    const views = Array.from(document.querySelectorAll<HTMLElement>(PREVIEW_SELECTOR));
-    for (let i = 0; i < views.length; i += 1) {
-      const sizer = views[i].querySelector<HTMLElement>(SIZER_SELECTOR);
-      out.push(sizer ?? views[i]);
+    const docs = this.collectDocuments();
+    for (let d = 0; d < docs.length; d += 1) {
+      const views = Array.from(docs[d].querySelectorAll<HTMLElement>(PREVIEW_SELECTOR));
+      for (let i = 0; i < views.length; i += 1) {
+        const sizer = views[i].querySelector<HTMLElement>(SIZER_SELECTOR);
+        out.push(sizer ?? views[i]);
+      }
     }
     return out;
+  }
+
+  /**
+   * 收集需要处理的 Document：主窗口 + 所有 popout 窗口。
+   * popout 拥有独立 document，只扫主 document 会让弹出窗口里的笔记完全不生效。
+   */
+  private collectDocuments(): Document[] {
+    const docs: Document[] = [];
+    if (typeof document === 'undefined') return docs;
+    docs.push(document);
+    try {
+      const app = this.app as unknown as {
+        workspace?: { iterateAllLeaves?: (cb: (leaf: unknown) => void) => void };
+      };
+      const ws = app && app.workspace ? app.workspace : null;
+      if (ws && typeof ws.iterateAllLeaves === 'function') {
+        ws.iterateAllLeaves((leaf: unknown) => {
+          const node = leaf as { view?: { containerEl?: { doc?: Document } } } | null;
+          const doc = node && node.view && node.view.containerEl ? node.view.containerEl.doc : null;
+          if (doc && docs.indexOf(doc) < 0) docs.push(doc);
+        });
+      }
+    } catch {
+      // 拿不到 popout 文档时退化为单文档模式，不影响主窗口渲染。
+    }
+    return docs;
   }
 
   // ---------------------------------------------------------------- 清理 / 还原
@@ -321,6 +740,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.pendingFrame = false;
     this.pending.clear();
     this.refreshScheduled = false;
+    // C9：代次递增，使所有在途渲染（含 await 中的 F3 异步渲染）失效。
+    this.renderEpoch += 1;
 
     this.unsubs.forEach((off, container) => {
       try {
@@ -335,13 +756,38 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     const targets = new Set<HTMLElement>(this.containers);
     const current = this.collectContainers();
     for (let i = 0; i < current.length; i += 1) targets.add(current[i]);
-    targets.forEach((container) => {
+    this.teardownContainers(Array.from(targets));
+    this.containers.clear();
+  }
+
+  /**
+   * 对指定容器执行还原（顺序与渲染相反）：F4 → F5 → F2 → F1 → F3 → 兜底 span 合并。
+   * F3 必须最后单独清：.rdx-vstf-line 容器会把整行节点搬进去，先 unwrap 再让 clearWraps 兜底，
+   * 才能保证还原后 DOM 与未开启 F3 时等价（C9）。
+   */
+  private teardownContainers(containers: HTMLElement[]): void {
+    for (let i = 0; i < containers.length; i += 1) {
+      const container = containers[i];
+      const off = this.unsubs.get(container);
+      if (off) {
+        try {
+          off();
+        } catch {
+          // 忽略单点失败
+        }
+        this.unsubs.delete(container);
+      }
       clearFocus(container);
       clearBionic(container);
+      // F2 逐词着色 span 先精确回收（只认 .rdx-bl，不误伤 F5 的 span）。
+      clearBeeline(container);
+      // F1 词性 span 精确回收（只认 rdx-pos-*，span 内可能嵌套 F5 的 span，需原样上提）。
+      clearPos(container);
+      // F3 阶梯行容器 unwrap（行内节点原样上提），再做 span 兜底合并。
+      clearChunk(container);
       // 兜底：合并所有 rdx-* 包裹 span，保证文本节点与原 DOM 一致（A2）。
       clearWraps(container);
-    });
-    this.containers.clear();
+    }
   }
 
   /** 卸载兜底：清掉 document 级与任意元素上的 data-rdx* 残留属性。 */
@@ -416,6 +862,13 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       },
     });
     this.addCommand({
+      id: 'toggle-beeline',
+      name: '切换渐进色彩（F2）',
+      callback: () => {
+        void this.toggleFeature('beeline');
+      },
+    });
+    this.addCommand({
       id: 'toggle-bionic',
       name: '切换仿生阅读（F5）',
       callback: () => {
@@ -427,6 +880,27 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       name: '切换专注遮罩（F4）',
       callback: () => {
         void this.toggleFeature('focus');
+      },
+    });
+    this.addCommand({
+      id: 'toggle-chunk',
+      name: '切换意群阶梯缩进（F3，仅阅读视图）',
+      callback: () => {
+        void this.toggleChunkForActiveNote();
+      },
+    });
+    this.addCommand({
+      id: 'enter-focus-reading',
+      name: '进入精读模式',
+      callback: () => {
+        void this.enterFocusReading();
+      },
+    });
+    this.addCommand({
+      id: 'toggle-pos',
+      name: '切换词性高亮（F1）',
+      callback: () => {
+        void this.toggleFeature('pos');
       },
     });
   }
@@ -441,7 +915,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       this.updateStatus();
       return;
     }
-    this.renderAll();
+    await this.renderAll();
   }
 
   private async cyclePreset(): Promise<void> {
@@ -449,58 +923,201 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     const next = PRESET_ORDER[(index + 1 + PRESET_ORDER.length) % PRESET_ORDER.length];
 
     applyPreset(this.settings, next);
-    this.settings.features = sanitizeFeatures(this.settings.features);
+    this.settings.features = sanitizeFeatures(this.settings.features, this.settings.bionic.mode);
     this.enabled = this.hasActiveFeature();
     await this.saveSettings();
-    this.renderAll();
+    await this.renderAll();
 
     const pending = this.pendingLabels();
     if (pending) {
-      new Notice(`预设 ${next} 含未启用效果：${pending}（P2 / P3 阶段上线，当前仅应用 ${this.appliedLabels()}）`);
+      new Notice(`预设 ${next} 含未启用效果：${pending}（P3 阶段上线，当前仅应用 ${this.appliedLabels()}）`);
     }
   }
 
-  private async toggleFeature(key: 'bionic' | 'focus'): Promise<void> {
-    const next: FeatureToggles = { ...this.settings.features, [key]: !this.settings.features[key] };
-    this.settings.features = sanitizeFeatures(next);
+  /**
+   * 持久化效果（F2/F5/F4/F1）的开关。
+   * F3 不在此列：它是按笔记的运行态开关（见 toggleChunkForActiveNote），不进 data.json。
+   */
+  private async toggleFeature(key: 'beeline' | 'bionic' | 'focus' | 'pos'): Promise<void> {
+    // 与设置页共用 applyFeatureToggle：被互斥占用的开关拒绝开启，其余情况连带关闭互斥项。
+    const target = this.settings.features[key] !== true;
+    const result = applyFeatureToggle(this.settings.features, this.settings.bionic.mode, key, target);
+
+    if (result.blocked !== null) {
+      new Notice(`${FEATURE_LABEL[key]}不可开启：${result.blocked.reason}`);
+      this.settings.features = result.features;
+      this.enabled = this.hasActiveFeature();
+      await this.saveSettings();
+      await this.renderAll();
+      return;
+    }
+    if (result.violations.length > 0) {
+      new Notice(`互斥规则生效，已自动关闭 ${describeViolations(result.violations)}`);
+    }
+
+    this.settings.features = result.features;
     this.settings.preset = 'custom'; // §6.3：手动改动即为 custom
     this.enabled = this.hasActiveFeature();
     await this.saveSettings();
-    this.renderAll();
+    await this.renderAll();
+  }
+
+  /**
+   * F3 单篇开关：只影响「当前阅读视图里的那篇笔记」，状态存运行态 Map，不写 data.json。
+   * 编辑模式（source / live preview）下拒绝执行并提示「仅阅读视图可用」。
+   */
+  private async toggleChunkForActiveNote(): Promise<void> {
+    if (!this.isReadingViewActive()) {
+      new Notice(`${CHUNK_READING_ONLY_HINT}（切换意群阶梯缩进）`);
+      this.updateChunkButton();
+      return;
+    }
+    const path = this.activeNotePath();
+    if (!path) {
+      new Notice('意群阶梯缩进：无法识别当前笔记，请先在阅读视图打开一篇笔记');
+      return;
+    }
+    await this.setChunkForPath(path, this.isChunkEnabledForPath(path) !== true);
+  }
+
+  /** 设置某篇笔记的 F3 运行态并只刷新该笔记的容器。 */
+  private async setChunkForPath(path: string, value: boolean): Promise<void> {
+    if (value) this.chunkSession.set(path, true);
+    else this.chunkSession.delete(path);
+    // F3 参与渲染管线，总开关必须为 on，否则 onPostProcess 会直接返回。
+    this.enabled = this.hasActiveFeature();
+    this.updateChunkButton();
+    await this.renderNote(path);
+    new Notice(value ? '意群阶梯缩进已开启（仅本篇）' : '意群阶梯缩进已关闭（仅本篇）');
+  }
+
+  /**
+   * 「进入精读模式」：确保当前叶子是 MarkdownView → 切到阅读视图 → 开 F3 + 开 F4。
+   * 只保留 type:'markdown' 并改 state.mode='preview'，不用 type:'reading'；
+   * 不提供反向自动切回编辑模式；非 MarkdownView（canvas / pdf / graph）一律提示并退出。
+   */
+  private async enterFocusReading(): Promise<void> {
+    const view = this.activeMarkdownView();
+    if (!view) {
+      new Notice('进入精读模式：当前视图不是 Markdown 笔记，已取消');
+      return;
+    }
+    const file = view.file;
+    if (!file) {
+      new Notice('进入精读模式：当前笔记尚未落盘，已取消');
+      return;
+    }
+    const leaf = view.leaf as unknown as { setViewState?: (state: unknown) => Promise<void> } | null;
+    if (!leaf || typeof leaf.setViewState !== 'function') {
+      new Notice('进入精读模式：找不到可切换的叶子，已取消');
+      return;
+    }
+
+    if (!this.isReadingViewActive()) {
+      try {
+        await leaf.setViewState({ type: 'markdown', state: { file, mode: 'preview' } });
+      } catch (error) {
+        console.warn('[english-reading] 切换到阅读视图失败：', error);
+        new Notice('进入精读模式：切换到阅读视图失败');
+        return;
+      }
+    }
+
+    this.chunkSession.set(file.path, true);
+    this.settings.features.focus = true;
+    this.settings.preset = 'custom';
+    this.enabled = this.hasActiveFeature();
+    await this.saveSettings();
+    await this.renderAll();
+    new Notice('已进入精读模式：阅读视图 + F3 意群阶梯缩进 + F4 专注');
   }
 
   private updateStatus(): void {
     if (!this.statusEl) return;
     const preset = this.settings.preset;
     const applied = this.appliedLabels();
+    const engine = `｜引擎：${this.chunkEngine === 'service' ? '服务' : '规则'}`;
     this.statusEl.textContent = this.enabled
-      ? `阅读增强: ${preset}（${applied}）`
+      ? `阅读增强: ${preset}（${applied}）${engine}`
       : `阅读增强: ${preset}（已关闭）`;
+  }
+
+  /** 状态栏 F3 按钮：阅读视图可切换（激活高亮），编辑模式置为禁用态。 */
+  private updateChunkButton(): void {
+    const btn = this.chunkBtnEl;
+    if (!btn) return;
+    const reading = this.isReadingViewActive();
+    const path = this.activeNotePath();
+    const on = reading && this.isChunkEnabledForPath(path);
+    btn.toggleClass('is-active', on);
+    btn.toggleClass('is-disabled', !reading);
+    btn.setAttribute('aria-disabled', reading ? 'false' : 'true');
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.title = reading
+      ? `意群阶梯缩进（F3）：${on ? '已开启' : '未开启'}（仅本篇）｜引擎：${this.chunkEngine === 'service' ? '服务' : '规则'}`
+      : CHUNK_READING_ONLY_HINT;
+    btn.textContent = on ? 'F3 开' : 'F3';
+  }
+
+  /** 监听叶子切换：同步按钮/状态栏，并补渲染新激活笔记的 F3 会话态。 */
+  private registerViewEvents(): void {
+    try {
+      const app = this.app as unknown as {
+        workspace?: {
+          on?: (name: string, cb: (...args: unknown[]) => void) => unknown;
+          offref?: (ref: unknown) => void;
+        };
+      };
+      const ws = app && app.workspace ? app.workspace : null;
+      if (!ws || typeof ws.on !== 'function' || typeof ws.offref !== 'function') return;
+      const ref = ws.on('active-leaf-change', () => this.onActiveLeafChange());
+      const offref = ws.offref;
+      this.register(() => offref(ref));
+    } catch {
+      // 事件不可用时退化为「点击时现算」，不影响功能
+    }
+  }
+
+  private onActiveLeafChange(): void {
+    this.updateChunkButton();
+    this.updateStatus();
+    const path = this.activeNotePath();
+    if (path && this.isReadingViewActive()) void this.renderNote(path);
   }
 
   private hasActiveFeature(): boolean {
     for (let i = 0; i < P1_FEATURES.length; i += 1) {
       if (this.settings.features[P1_FEATURES[i]]) return true;
     }
-    return false;
+    // F3 走运行态会话，任一笔记开启即视为有生效效果。
+    let chunkOn = false;
+    this.chunkSession.forEach((value) => {
+      if (value) chunkOn = true;
+    });
+    return chunkOn;
   }
 
-  /** 已生效效果的简称，用于状态栏与提示。 */
+  /**
+   * 已生效效果的简称，用于状态栏与提示（按互斥裁决后的实际生效状态输出）。
+   * F3 不再读全局配置，改读「当前笔记的运行态」，避免状态栏与实际 DOM 不一致。
+   */
   private appliedLabels(): string {
+    const eff = resolveFeatures(this.settings.features, this.settings.bionic.mode);
     const labels: string[] = [];
-    if (this.settings.features.bionic) labels.push('F5');
-    if (this.settings.features.focus) labels.push('F4');
+    if (eff.beeline) labels.push('F2');
+    if (eff.bionic) labels.push('F5');
+    if (eff.pos) labels.push('F1');
+    if (this.isChunkEnabledForPath(this.activeNotePath())) labels.push('F3');
+    if (eff.focus) labels.push('F4');
     return labels.length > 0 ? labels.join('+') : '无';
   }
 
-  /** 已勾选但当前阶段未实现的效果（避免静默失效）。 */
+  /**
+   * 已勾选但当前版本未实现的效果（避免静默失效）；被互斥压制不计入未实现。
+   * F1 已在 P1 落地，此列表当前为空，保留结构供后续阶段扩展。
+   */
   private pendingLabels(): string {
-    const f = this.settings.features;
-    const labels: string[] = [];
-    if (f.pos) labels.push('F1');
-    if (f.chunk) labels.push('F3');
-    if (f.beeline) labels.push('F2');
-    return labels.join(' / ');
+    return '';
   }
 
   // ---------------------------------------------------------------- 配置读写
@@ -513,5 +1130,24 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       console.warn('[english-reading] 读取配置失败，使用默认值：', error);
     }
     this.settings = mergeSettings(createDefaultSettings(), raw);
+    // F3 已改为「按笔记的会话级开关」：不参与 data.json 持久化。
+    // 旧配置文件里的 features.chunk=true 在这里被就地清空（不写回，避免冷启动噪声写盘）。
+    this.settings.features.chunk = false;
+    await this.correctLoadedMutex();
+  }
+
+  /**
+   * 冷启动规范化：旧 data.json 里可能存在互斥同开的非法组合（历史版本遗留或手工编辑），
+   * 这里按 mutex.ts 的规则表修正、立即写回持久化，并用 Notice 告知具体修正了什么（只提示一次）。
+   * 合法项一律保留，不被本次修正波及。
+   */
+  private async correctLoadedMutex(): Promise<void> {
+    const result = normalizeFeatures(this.settings.features, this.settings.bionic.mode);
+    if (result.violations.length === 0) return;
+
+    this.settings.features = result.features;
+    await this.saveSettings();
+    const reason = result.violations[0].reason;
+    new Notice(`阅读增强配置存在互斥组合，已自动修正并保存：关闭 ${describeViolations(result.violations)}。原因：${reason}`);
   }
 }

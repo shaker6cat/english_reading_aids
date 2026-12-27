@@ -1,0 +1,46 @@
+{
+  "description": "阶段符号校验：required 必须在指定文件中出现（正则），forbidden 不得出现。由 scripts/gate.sh <mode> --stage S<n> 触发。",
+  "version": 1,
+  "stages": {
+    "S1": {
+      "goal": "D1：F3 容器身份失效",
+      "required": [
+        { "file": "src/main.ts", "pattern": "containerSourcePath", "desc": "新增容器→笔记路径的反查方法" },
+        { "file": "src/main.ts", "pattern": "getLeavesOfType", "desc": "反查依赖 workspace 叶子遍历" },
+        { "file": "src/main.ts", "pattern": "isConnected", "desc": "绑定/解析前必须校验节点已挂载" }
+      ],
+      "forbidden": [
+        { "file": "src/main.ts", "pattern": "return el\\.parentElement;", "desc": "resolveContainer 不得回退到游离父节点（根因所在）" }
+      ]
+    },
+    "S2": {
+      "goal": "D2：F5 对中文按词拆字",
+      "required": [
+        { "file": "src/features/bionic.ts", "pattern": "CJK_RE|CJK_INLINE_RE|isCjk", "desc": "中文判定必须显式存在" },
+        { "file": "src/features/bionic.ts", "pattern": "LATIN_RE|isLatinWord|LATIN_WORD_RE", "desc": "英文判定必须显式存在" }
+      ],
+      "forbidden": [
+        { "file": "src/features/bionic.ts", "pattern": "if \\(!HAS_LETTER_RE\\.test\\(word\\.text\\)\\) continue;", "desc": "旧的「只要是字母就包裹」判定必须消失" }
+      ]
+    },
+    "S3b": {
+      "goal": "D3：F4 渐进披露滚动后属性丢失",
+      "required": [
+        { "file": "src/features/focus.ts", "pattern": "isConnected|parentElement === ", "desc": "重建前必须做块集合有效性校验" }
+      ],
+      "forbidden": [
+        { "file": "src/features/focus.ts", "pattern": "setInterval", "desc": "禁止用定时器轮询替代事件驱动" }
+      ]
+    },
+    "S4": {
+      "goal": "D4：互斥置灰仍可点击",
+      "required": [
+        { "file": "src/settings.ts", "pattern": "lockedKeys|locked", "desc": "需有显式锁定集合" },
+        { "file": "src/settings.ts", "pattern": "setDisabled", "desc": "禁用态需落到控件本体" }
+      ],
+      "forbidden": [
+        { "file": "src/settings.ts", "pattern": "onChange\\(\\(value\\) => \\{\\s*$[\\s\\S]*?this\\.plugin\\.saveSettings\\(\\);", "desc": "onChange 不得缺少锁定集合守卫（启发式检查，人工复核）" }
+      ]
+    }
+  }
+}

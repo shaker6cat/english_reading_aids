@@ -1,0 +1,9 @@
+spacy==3.8.21
+fastapi>=0.115
+uvicorn[standard]>=0.30
+
+# en_core_web_sm 模型不在 PyPI，需单独安装：
+#   python -m spacy download en_core_web_sm
+# 或离线 whl：
+#   pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+（内容由AI生成，仅供参考）

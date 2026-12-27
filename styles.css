@@ -35,6 +35,7 @@
   --rdx-pos-verb: var(--color-green);
   --rdx-pos-adj: var(--color-orange);
   --rdx-pos-adv: var(--color-purple);
+  --rdx-pos-func: var(--text-faint);
 
   /* §5.2 F2 Beeline 色标（P3 启用，color 通道独占） */
   --rdx-bl-a: var(--text-normal);
@@ -93,6 +94,13 @@
   filter: saturate(var(--rdx-contrast-boost, 1.2));
 }
 
+/* 功能词弱化标注（settings.pos.markFunctionWords=true 时才产生此类 span，默认关闭） */
+[data-rdx="on"] .rdx-pos-func { color: var(--rdx-pos-func); }
+
+[data-rdx="on"][data-rdx-dim="on"] .rdx-pos-func {
+  filter: saturate(var(--rdx-contrast-boost, 1.2));
+}
+
 /* --------------------------------------------------------------------------
  * 4. §5.2 F2 Beeline（P3 启用）
  *    颜色由插件写入 inline style（span.style.color = lerp(...)），
@@ -104,10 +112,31 @@
 }
 
 /* --------------------------------------------------------------------------
- * 5. §5.3 F3 意群断句（P2 启用）
- *    Reading View：<br class="rdx-br"> 硬断行，后继缩进用 --rdx-chunk-gap；
- *    Editor：仅 .rdx-chunk-start 软提示，不改布局（C3 禁止 widget <br>）。
+ * 5. §5.3 F3 意群断句（P2 启用）—— 块级阶梯缩进（VSTF）
+ *    Reading View：段落内的 `<span class="rdx-vstf-line">` 承担硬断行与缩进。
+ *      display:block 与 padding-left 由插件写入 inline style（层级 × 16px），
+ *      CSS 只补行间距与层级语义，MUST NOT 在这里写死 padding（否则覆盖 inline）。
+ *    Editor：F3 仅阅读视图可用，编辑模式不渲染任何结构（C3 禁止 widget）。
+ *    兼容：旧版 br.rdx-br 规则保留，用于升级瞬间清理历史 DOM。
  * ------------------------------------------------------------------------ */
+[data-rdx="on"] .rdx-vstf-line {
+  display: block;
+}
+
+/* 行间距：同段落内的相邻阶梯行之间留出 --rdx-chunk-gap（首行不加，避免段落顶部多空）。 */
+[data-rdx="on"] .rdx-vstf-line + .rdx-vstf-line {
+  margin-top: var(--rdx-chunk-gap, 0.8em);
+}
+
+/* 层级 > 0 的行加一条极淡的引导线，帮助视觉上识别阶梯结构（不改变文本颜色通道）。 */
+[data-rdx="on"] .rdx-vstf-line[data-rdx-vstf-level="1"],
+[data-rdx="on"] .rdx-vstf-line[data-rdx-vstf-level="2"],
+[data-rdx="on"] .rdx-vstf-line[data-rdx-vstf-level="3"] {
+  border-left: 2px solid var(--rdx-chunk-marker);
+  margin-left: calc(-1 * var(--rdx-vstf-indent-gap, 8px));
+  padding-right: 2px;
+}
+
 [data-rdx="on"] br.rdx-br {
   display: block;
   content: "";
@@ -117,6 +146,28 @@
 [data-rdx="on"] .rdx-chunk-start {
   box-shadow: inset 2px 0 0 0 var(--rdx-chunk-marker);
   padding-left: 2px;
+}
+
+/* 5.1 F3 运行态按钮（状态栏）：激活高亮 / 编辑模式禁用 */
+.rdx-chunk-btn {
+  cursor: pointer;
+  opacity: 0.55;
+  margin-left: 8px;
+}
+
+.rdx-chunk-btn:hover {
+  opacity: 0.85;
+}
+
+.rdx-chunk-btn.is-active {
+  opacity: 1;
+  font-weight: 600;
+  color: var(--text-accent);
+}
+
+.rdx-chunk-btn.is-disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 
 /* --------------------------------------------------------------------------
