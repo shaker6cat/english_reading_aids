@@ -38,6 +38,8 @@ const DEFAULT_MAX_PREFIX = 5;
 
 const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
 const HAS_LETTER_RE = /\p{L}/u;
+/** 含汉字的词段：不走「短词整词加粗」分支，按词取前 k 字加粗（D2：中文按词拆字）。 */
+const CJK_RE = /\p{Script=Han}/u;
 /** 全大写缩写（NASA / U.S. / U.S）整词不按连字符拆分。 */
 const ABBR_RE = /^(?:\p{Lu}{2,}|\p{Lu}(?:\.\p{Lu})+\.?)$/u;
 
@@ -105,9 +107,14 @@ function countLetters(text: string): number {
  * - letters ≤ minWordLength：整词分支，直接返回 letters（整词全部作为前缀 span），
  *   该分支必须先于 maxPrefix 封顶判断，保证短词不被 maxPrefix 截断；
  * - letters > minWordLength：k = ceil(len * ratio)，并受 maxPrefix 封顶（至少 1）。
+ * - cjk 为真（含汉字词段）：只加粗词首 1 字，与 ratio 无关。
+ *   汉字单字视觉密度远大于拉丁字母，若按 ratio 取前缀，3 字词会粗到 2 字（如「一段落」→「一段」），
+ *   整段观感偏重；同时日文/中文里 1–3 字词占绝对多数，走比例分支会让加粗密度接近 100%
+ *  （这正是 D2 修复前「整段全粗」的成因），故对 CJK 一律封顶 k = 1。
  */
-function prefixLength(letters: number, cfg: BionicConfig): number {
+function prefixLength(letters: number, cfg: BionicConfig, cjk = false): number {
   if (letters <= 0) return 0;
+  if (cjk) return 1;
   if (letters <= cfg.minWordLength) return letters;
   const cap = Math.min(letters, cfg.maxPrefix);
   const k = Math.ceil(letters * cfg.ratio);
@@ -143,7 +150,7 @@ function collectWordItems(
     const seg = wordText.slice(start, end);
     const letters = countLetters(seg);
     if (letters === 0) return;
-    const k = prefixLength(letters, cfg);
+    const k = prefixLength(letters, cfg, CJK_RE.test(seg));
     const width = indexAfterLetters(seg, k);
     if (width <= 0) return;
     const absFrom = wordFrom + start;

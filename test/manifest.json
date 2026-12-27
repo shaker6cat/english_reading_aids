@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "T1 离线断言门禁用例清单。全部用例 status=active，失败即阻断。用例依赖的 bundle 由 test/build-bundles.mjs 从 src/ 现场构建到 test/cases/（产物不入库）。",
-  "updated_at": "2026-12-27T19:45:00+08:00",
+  "updated_at": "2026-12-27T21:05:00+08:00",
   "cases": [
     {
       "id": "T1-service",
@@ -137,6 +137,24 @@
       "status": "active",
       "asserts": 31,
       "note": "依赖 vstf.bundle.mjs"
+    },
+    {
+      "id": "T1-f5-cjk",
+      "file": "test/cases/f5-cjk-bionic-test.mjs",
+      "area": "F5",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 10,
+      "note": "D2 中文按词拆字：词首加粗/单字词/中英混合/英文短词长词不回归/幂等与还原/排除区"
+    },
+    {
+      "id": "T1-f3-level",
+      "file": "test/cases/f3-level-contract-test.mjs",
+      "area": "F3",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 13,
+      "note": "F3 阶梯层级契约：level 快照[0,1,2,3]/padding=level×16/样式与 gap 规则/关闭归零"
     }
   ]
 }
