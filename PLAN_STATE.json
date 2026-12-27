@@ -2,9 +2,12 @@
   "project": "english_reading",
   "updated_at": "2026-12-27T22:05:00+08:00",
   "current_stage": "S3b",
-  "stage_status": "ready",
-  "stage_goal": "S3a 已完成：D3 判定为候选 A（Obsidian 分段渲染卸载 section 后 state.blocks 集合失效、属性未重建回填），证据落 temp/evidence/S3a/；下一步 S3b 按候选 A 修 focus.ts",
-  "allowed_files": [],
+  "stage_status": "done",
+  "stage_goal": "S3b 已完成：D3（候选 A）修复落地 focus.ts，块集合一致性校验 + 失配全量重建，真机验收全矩阵通过；新登记 D6（变量残留，既有低危）、D7（progressive=on 页面塌陷，既有高危，需动 styles.css 故待授权）",
+  "allowed_files": [
+    "src/features/focus.ts",
+    "src/main.ts"
+  ],
   "forbidden_changes": [
     "src/ 下任何源码（S0 阶段不改源码）",
     "src/lib/segment.ts",
@@ -18,20 +21,20 @@
   "gate": {
     "fast": {
       "status": "pass",
-      "last_run": "2026-12-27T21:11:00+08:00",
-      "detail": "typecheck 通过；正式构建 main.js 360700 字节；external 正常；无 CodeMirror 副本"
+      "last_run": "2026-12-27T22:05:00+08:00",
+      "detail": "typecheck 通过；正式构建 main.js 361541 字节（22:01）"
     },
     "full": {
       "status": "pass",
-      "last_run": "2026-12-27T21:11:00+08:00",
-      "detail": "T0 3 项 + T1 17 用例 / 751 断言 / 0 FAIL，bundle 从零现场构建"
+      "last_run": "2026-12-27T22:05:00+08:00",
+      "detail": "T0 3 项 + T1 17 用例 / 751 断言 / 0 FAIL / 31.2s"
     }
   },
   "test_assets": {
-    "cases_total": 15,
-    "cases_active": 15,
+    "cases_total": 17,
+    "cases_active": 17,
     "cases_legacy": 0,
-    "asserts_total": 726,
+    "asserts_total": 751,
     "bundle_builder": "test/build-bundles.mjs",
     "manifest": "test/manifest.json",
     "symbols": "test/symbols.json",
@@ -47,13 +50,14 @@
     "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
   "blocked": [],
-  "next_action": "进入 S3b：按候选 A 修 src/features/focus.ts —— 滚动/交互路径先校验块集合一致性（同一性 + isConnected + parentElement===root），一致只重算 paint，不一致全量 collectBlocks 重建后重绘；src/main.ts 至多 1 处调用点",
+  "next_action": "S4 之前需用户决策 D7：progressive=on 时 styles.css 6.5 节 display:none 导致文档塌陷（sizer 43→2、scrollTop 卡 1310），修复必须改 styles.css，超出 S3b allowed_files；若不授权改 CSS，则 S4（settings.ts 锁定集合与 lockedKeys）按原计划推进，D7 单列待决",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
     "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
     "2026-12-27 21:2x：D2 改动提交为 109e3c6（bionic.ts + 两条新用例 + manifest），工作区干净，BLK-1（无干净基线无法 worktree 隔离）随之解除。",
     "temp/cdp.py 补齐观测封装并自检通过；保留 temp/cdp.py、temp/s0-wrapper-selftest.py、D2 四张证据截图、D2 两份采样 JSON、deploy-backup-20261227-211103、仓库 temp/gen-break-snapshot.mjs。",
-    "2026-12-27 22:0x：S3a 取证结论 A。关键排除依据：给初始块打 JS expando 标记后，滚动全程 inDomFresh=0（无新元素替换，否定 B）；paint 为 t=550 单帧差量批（9 帧 / 55 mutations），首屏 data-rdx-focus 由 0→1 正常跟随（否定 C）。正向依据：滚动后 detached 12~16 个且多数带属性，F 由 1→0（progressive=off）或仅 header 保留（progressive=on），data-rdx-focus 冻结；progressive=on 时 styles.css 6.5 使非 focus/peek 块 display:none → rect.height=0 → resolveInitialIndex 跳过 → 无可命中目标，且 scrollH 3537→1952 页面塌陷滚不动。取证后设置已还原为默认（focus=true, progressive=false, dimLevel=0.3），源码零改动。"
+    "2026-12-27 22:0x：S3a 取证结论 A。关键排除依据：给初始块打 JS expando 标记后，滚动全程 inDomFresh=0（无新元素替换，否定 B）；paint 为 t=550 单帧差量批（9 帧 / 55 mutations），首屏 data-rdx-focus 由 0→1 正常跟随（否定 C）。正向依据：滚动后 detached 12~16 个且多数带属性，F 由 1→0（progressive=off）或仅 header 保留（progressive=on），data-rdx-focus 冻结；progressive=on 时 styles.css 6.5 使非 focus/peek 块 display:none → rect.height=0 → resolveInitialIndex 跳过 → 无可命中目标，且 scrollH 3537→1952 页面塌陷滚不动。取证后设置已还原为默认（focus=true, progressive=false, dimLevel=0.3），源码零改动。",
+    "2026-12-27 22:0x：S3b 完成。关键发现一：Obsidian 只在插件启用时加载 styles.css，reloadPlugin 不刷新样式表，disable→enable 后样式即命中（阶段 3 的 cssLoaded=False 属未热载，非 CSS 语法错误）。关键发现二：view.setState 强切模式为非正常路径，markdown:toggle-preview 正常往返后 F4 保持且随滚动推进，阶段 5/6 的 marked=0/dim=false 为测量伪影。关键发现三：F4 关闭后 --rdx-focus-dim-alpha/--rdx-contrast-boost 残留（D6，既有）；progressive=on 样式生效后页面塌陷（D7，既有 CSS 设计后果），本次修复仅保证该状态下焦点唯一无残留。"
   ],
   "stage_progress": {
     "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
@@ -61,6 +65,24 @@
     "S2": "done（D2 中文按词拆字修复，提交 109e3c6）",
     "S2T": "done（gate_results.S2 已写入）",
     "S3a": "done（只读取证完成，结论 A：inDomFresh 恒为 0 排除 B；paint 单帧差量无交错排除 C；43→28/31/3 集合失配且 data-rdx-focus 冻结 → A；证据 temp/evidence/S3a/ 共 8 份 JSON + 14 张截图 + s3a-conclusion.md）",
-    "S3b": "ready（候选 A，修复落点 src/features/focus.ts，src/main.ts 至多 1 处调用点）"
+    "S3b": "done（focus.ts +77/-3，main.ts 零改动；新增 sameBlocks/isAttached/resyncBlocks，插入 schedulePaint/onScroll/onPointerLeave/onPointerOver/onKeyDown 5 处；验收 A 焦点序列 3→10→11→12→16→12→11→10→11→12 且 detached=0，逐帧 55/176 帧 maxF=1，压力 20 次 0 异常；证据 temp/evidence/S3b/ 含 8 份阶段 JSON + final 2 份 + 7 张截图 + s3b-report.md/json）"
+  },
+  "defect_index": {
+    "D3": {
+      "status": "fixed",
+      "root_cause": "A",
+      "stage": "S3b"
+    },
+    "D6": {
+      "status": "open",
+      "severity": "low",
+      "note": "F4 关闭后 CSS 变量残留 inline，既有（initial commit），无视觉影响"
+    },
+    "D7": {
+      "status": "open",
+      "severity": "high",
+      "note": "progressive=on 页面塌陷，需改 styles.css，待用户授权",
+      "blocks_stage": "S5?"
+    }
   }
 }

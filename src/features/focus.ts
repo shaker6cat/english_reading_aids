@@ -120,6 +120,65 @@ function collectBlocks(root: HTMLElement): HTMLElement[] {
   return blocks;
 }
 
+/** 两个块序列是否为同一批元素、同一顺序。 */
+function sameBlocks(a: HTMLElement[], b: HTMLElement[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/** 块是否仍挂在 root 顶层（D3：Reading View 滚动会把 sizer 的 section 从 DOM 卸载、回滚时再回挂）。 */
+function isAttached(state: FocusState, el: HTMLElement): boolean {
+  if (!el) return false;
+  if (typeof el.isConnected === 'boolean' && !el.isConnected) return false;
+  return el.parentElement === state.root;
+}
+
+/**
+ * S3b / D3-A：块集合一致性校验 + 按需重建。
+ * 一致（同一批元素、同一顺序、全部仍挂在 root 顶层）时返回 false，调用方只重算 paint；
+ * 不一致时以 root 当前顶层候选为准全量重建 blocks / indexOf，并清掉已离场块的残留属性，
+ * 返回 true 表示发生过重建（调用方应按最新集合重新定位焦点）。
+ */
+function resyncBlocks(state: FocusState): boolean {
+  let intact = true;
+  for (let i = 0; i < state.blocks.length; i += 1) {
+    if (!isAttached(state, state.blocks[i])) {
+      intact = false;
+      break;
+    }
+  }
+
+  const next = collectBlocks(state.root);
+  if (intact && sameBlocks(state.blocks, next)) return false;
+
+  const keep = new Set<HTMLElement>();
+  for (let i = 0; i < next.length; i += 1) keep.add(next[i]);
+
+  for (let i = 0; i < state.blocks.length; i += 1) {
+    const el = state.blocks[i];
+    if (keep.has(el)) continue;
+    state.roles.delete(el);
+    state.peeks.delete(el);
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute(ATTR_BLOCK);
+      el.removeAttribute(ATTR_PEEK);
+    }
+  }
+
+  state.blocks = next;
+  state.indexOf.clear();
+  for (let i = 0; i < next.length; i += 1) state.indexOf.set(next[i], i);
+
+  // 索引随集合变化而失效：越界即复位，交给后续 resolveInitialIndex / paint 重新定位
+  if (state.hover >= next.length) state.hover = -1;
+  if (state.index >= next.length) state.index = -1;
+
+  return true;
+}
+
 function isInsideEditor(root: HTMLElement): boolean {
   if (typeof root.closest !== 'function') return false;
   return root.closest('.cm-editor') !== null;
@@ -262,7 +321,13 @@ function schedulePaint(state: FocusState, index: number): void {
     state.frame = 0;
     const target = state.pending;
     state.pending = -1;
-    if (target >= 0) paint(state, target);
+    if (target < 0) return;
+    // 派发到出帧之间 DOM 仍可能被卸载 / 回挂：重建后按最新集合重新定位，否则沿用排队索引
+    if (resyncBlocks(state)) {
+      paint(state, resolveInitialIndex(state));
+      return;
+    }
+    paint(state, target);
   });
 }
 
@@ -404,7 +469,14 @@ export function installFocusInteraction(
     return -1;
   };
 
+  /** 先对齐真实 DOM 再算中心线索引：集合已失效时旧索引会指向不可见块（D3-A）。 */
+  const resyncAndResolve = (): number => {
+    resyncBlocks(state);
+    return resolveInitialIndex(state);
+  };
+
   const onPointerOver: EventListener = (event) => {
+    resyncBlocks(state);
     const idx = pickIndex(event.target);
     if (idx < 0) return;
     state.hover = idx;
@@ -415,12 +487,12 @@ export function installFocusInteraction(
   const onPointerLeave: EventListener = () => {
     state.hover = -1;
     state.reveal = 0;
-    schedulePaint(state, resolveInitialIndex(state));
+    schedulePaint(state, resyncAndResolve());
   };
 
   const onScroll: EventListener = () => {
     if (state.hover >= 0) return; // 悬停覆盖优先于滚动
-    schedulePaint(state, resolveInitialIndex(state));
+    schedulePaint(state, resyncAndResolve());
   };
 
   const onKeyDown: EventListener = (event) => {
@@ -430,6 +502,8 @@ export function installFocusInteraction(
       const tag = target.tagName ?? '';
       if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
     }
+    if (state.blocks.length === 0) return;
+    resyncBlocks(state);
     if (state.blocks.length === 0) return;
 
     const base = state.hover >= 0 ? state.hover : state.index;
