@@ -1,9 +1,9 @@
 {
   "project": "english_reading",
   "updated_at": "2026-12-27T19:50:00+08:00",
-  "current_stage": "S0",
-  "stage_status": "in_progress",
-  "stage_goal": "准备：建立可复跑的门禁与用例基座，产出干净基线提交，再进入 S1 修 D1",
+  "current_stage": "S2T",
+  "stage_status": "done",
+  "stage_goal": "S2 已完成：D2 修复落地、部署、真机验证通过，改动已提交（109e3c6）；下一步 S3a 对 D3 只读取证",
   "allowed_files": [],
   "forbidden_changes": [
     "src/ 下任何源码（S0 阶段不改源码）",
@@ -16,8 +16,16 @@
     "vault 内 .obsidian/plugins/english-reading 以外的路径"
   ],
   "gate": {
-    "fast": { "status": "pass", "last_run": "2026-12-27T19:46:00+08:00", "detail": "typecheck 通过；试构建 360649 字节；external 正常；无 CodeMirror 副本" },
-    "full": { "status": "pass", "last_run": "2026-12-27T19:46:00+08:00", "detail": "T0 3 项 + T1 15 用例 / 726 断言 / 24.4s，bundle 从零现场构建" }
+    "fast": {
+      "status": "pass",
+      "last_run": "2026-12-27T21:11:00+08:00",
+      "detail": "typecheck 通过；正式构建 main.js 360700 字节；external 正常；无 CodeMirror 副本"
+    },
+    "full": {
+      "status": "pass",
+      "last_run": "2026-12-27T21:11:00+08:00",
+      "detail": "T0 3 项 + T1 17 用例 / 751 断言 / 0 FAIL，bundle 从零现场构建"
+    }
   },
   "test_assets": {
     "cases_total": 15,
@@ -30,25 +38,27 @@
     "entry": "test/entries/pos-entry.ts",
     "artifact_policy": "test/cases/*.bundle.mjs 由构建现场产出，已加入 .gitignore，不入库"
   },
-  "s0_checklist": [
-    { "item": ".marvisrules.md 项目级约束落地", "done": true },
-    { "item": "gate.sh fast/full 实跑验证", "done": true },
-    { "item": "T1 用例全部入库且自包含（bundle 现场构建）", "done": true },
-    { "item": "测试与源码语义漂移清理（features-smoke maxPrefix 断言）", "done": true },
-    { "item": "CDP 封装补齐 console_capture / network_capture / mutation_timeline / frames_snapshot / screenshot / metrics / reload_plugin", "done": false },
-    { "item": "干净基线提交（当前工作区有未提交改动与未跟踪文件）", "done": false }
-  ],
-  "blocked": [
-    {
-      "id": "BLK-1",
-      "item": "git worktree 并行隔离",
-      "reason": "仓库仅 1 次提交，工作区存在大量未提交/未跟踪改动，无干净基线可切出隔离目录",
-      "unblock": "先完成基线提交（需用户授权），再 git worktree add"
-    }
-  ],
-  "next_action": "向用户请求基线提交授权：确认 .gitignore 与不入库产物边界后，先 commit 现状作为基线，再补 CDP 封装，然后进入 S1 修 D1（F3 缩进全局失效）",
+  "s0_checklist": {
+    "backup_main_styles_src": "done（temp/deploy-backup-20261227-211103）",
+    "clean_baseline_commit": "done（109e3c6，工作区干净）",
+    "cdp_core_wrapper": "done（11 个函数，含 reload_plugin）",
+    "cdp_observability_wrapper": "done（console_install/console_capture、network_capture、mutation_timeline、frames_snapshot、screenshot、metrics 共 7 个函数）",
+    "cdp_selftest": "done（7/7 通过；主动触发 console.error → 命中 1 条；主动改 class+增删节点 → mutation 捕获 3 条；metrics 走 JS 回退有值）",
+    "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
+  },
+  "blocked": [],
+  "next_action": "进入 S3a：对 D3（F4 渐进披露滚动后仅剩 1 个 focus）做只读取证，判定候选 A/B/C，不改源码",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
-    "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。"
-  ]
+    "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
+    "2026-12-27 21:2x：D2 改动提交为 109e3c6（bionic.ts + 两条新用例 + manifest），工作区干净，BLK-1（无干净基线无法 worktree 隔离）随之解除。",
+    "temp/cdp.py 补齐观测封装并自检通过；保留 temp/cdp.py、temp/s0-wrapper-selftest.py、D2 四张证据截图、D2 两份采样 JSON、deploy-backup-20261227-211103、仓库 temp/gen-break-snapshot.mjs。"
+  ],
+  "stage_progress": {
+    "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
+    "S1": "closed（D1 真机不可复现，用户决策方案 A 关闭，不改渲染主链路）",
+    "S2": "done（D2 中文按词拆字修复，提交 109e3c6）",
+    "S2T": "done（gate_results.S2 已写入）",
+    "S3a": "ready（取证所需的 timeline / frames / console / screenshot 均已就绪）"
+  }
 }
