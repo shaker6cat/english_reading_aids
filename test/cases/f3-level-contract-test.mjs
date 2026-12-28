@@ -61,8 +61,11 @@ const rootA = makeRoot('<p>' + SENT + '</p>');
 applyChunk(rootA, CH);
 const lvA = levelsOf(rootA);
 
-check('a', 'plan.lines 层级序列快照为 [0,1,2,3]', JSON.stringify(plan.lines.map((l) => l.level)) === '[0,1,2,3]', JSON.stringify(plan.lines.map((l) => l.level)));
-check('a', '渲染后阶梯行数量 = plan.lines 数量（4 行）', lineEls(rootA).length === plan.lines.length && lvA.length === 4, `lines=${lineEls(rootA).length} plan=${plan.lines.length}`);
+// v0.2 层级契约变更（评审裁决：按类别分档，介词不入栈）：
+// over(介词)=0 → while(从属连词)+1=1 → from(介词)沿用=1 → because(从属连词)+1=2 → to(介词)沿用=2
+check('a', 'plan.lines 层级序列快照为 [0,1,1,2,2]（介词不入栈语义）',
+  JSON.stringify(plan.lines.map((l) => l.level)) === '[0,1,1,2,2]', JSON.stringify(plan.lines.map((l) => l.level)));
+check('a', '渲染后阶梯行数量 = plan.lines 数量（5 行）', lineEls(rootA).length === plan.lines.length && lvA.length === 5, `lines=${lineEls(rootA).length} plan=${plan.lines.length}`);
 check('a', '首行 level=0，且各级缩进逐行递增（不跳级、不回退）', lvA[0] === 0 && lvA.every((lv, i) => i === 0 || lv >= lvA[i - 1]), JSON.stringify(lvA));
 check('a', `所有 level ∈ [0, ${VSTF_MAX_LEVEL}]`, lvA.every((lv) => lv >= 0 && lv <= VSTF_MAX_LEVEL), JSON.stringify(lvA));
 

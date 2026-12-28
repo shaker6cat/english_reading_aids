@@ -170,11 +170,18 @@ const syncOk = async (provider, text, settings = CH) => {
     const provider3 = providerWithCandidates(ruleCandidateOffsets(text));
     const { breaks: svcBreaks, err } = await syncOk(provider3, text);
     if (err) { diffs.push('err:' + String(err).slice(0, 40)); continue; }
-    const a = JSON.stringify(ruleBreaks.map((b) => [b.offset, b.level, b.marker]));
-    const b = JSON.stringify(svcBreaks.map((b) => [b.offset, b.level, b.marker]));
-    if (a === b) same += 1; else diffs.push(`rule=${a} svc=${b}`.slice(0, 160));
+    // v0.2 口径：规则引擎在语法候选枯竭时会补 plain 兜底断点，服务引擎以服务候选为硬约束。
+    // 因此要求 —— ①服务断点必须是规则断点的子集；②共有断点的 [offset, level, marker] 完全一致。
+    const ruleMap = new Map(ruleBreaks.map((b) => [b.offset, JSON.stringify([b.offset, b.level, b.marker])]));
+    let ok = true;
+    for (const b of svcBreaks) {
+      const r = ruleMap.get(b.offset);
+      if (r === undefined || r !== JSON.stringify([b.offset, b.level, b.marker])) { ok = false; break; }
+    }
+    if (ok) same += 1;
+    else diffs.push(`rule=${JSON.stringify(ruleBreaks.map((b) => [b.offset, b.level, b.marker]))} svc=${JSON.stringify(svcBreaks.map((b) => [b.offset, b.level, b.marker]))}`.slice(0, 160));
   }
-  check('2) 候选驱动断点', '候选完备时服务引擎与规则引擎断点/level/marker 完全一致（8 句）',
+  check('2) 候选驱动断点', '候选完备时服务断点为规则断点子集，且共有断点 level/marker 完全一致（8 句）',
     same === CORPUS.length, `same=${same}/${CORPUS.length} ${diffs.slice(0, 2).join(' ; ')}`);
 
   // 2.4 断点只能落在候选上（候选稀疏 + 多句）
@@ -195,9 +202,10 @@ const syncOk = async (provider, text, settings = CH) => {
   const { breaks } = await syncOk(provider, NEST_TEXT, CH_SMALL);
   const lv = breaks.map((b) => b.level);
   const mk = breaks.map((b) => b.marker);
-  check('3) 层级一致性', '链式 nest 候选层级 1→2→3（封顶 3）', lv.join(',') === '1,2,3',
+  // 裁决：介词不入栈。during / about 为介词 → level 沿用；because 为从属连词 → 抬一级。
+  check('3) 层级一致性', '链式候选：介词不抬级、从属连词抬一级（prep 沿用 / nest +1）', lv.join(',') === '0,1,1',
     `offsets=${breaks.map((b) => b.offset).join(',')} levels=${lv.join(',')}`);
-  check('3) 层级一致性', '三个断点均由 nest 标记驱动', mk.join(',') === 'nest,nest,nest', `markers=${mk.join(',')}`);
+  check('3) 层级一致性', '断点 marker 分类：during=prep / because=nest / about=prep', mk.join(',') === 'prep,nest,prep', `markers=${mk.join(',')}`);
 
   // 并列连词：level 与上一行相同（不入栈）
   const t2 = 'She wrote the letter and she sent the package to the office.';

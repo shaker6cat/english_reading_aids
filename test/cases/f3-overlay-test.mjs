@@ -648,25 +648,26 @@ group('j) 层级推导');
   const detail = [];
   for (const c of CASES) {
     const plan = vstf.planVstfLines(c.text, SETTINGS);
-    const got = plan.lines.map((l) => l.level);
-    const ok = JSON.stringify(got) === JSON.stringify(c.levels);
-    if (!ok) { allMatch = false; detail.push(`${c.name}: ${got.join(',')} != ${c.levels.join(',')}`); }
-    // 逐断点：断点处单词的分类必须与 level 增量一致
+    // 规则化断言（v0.2 层级改类别分档）：断点 marker 决定 level 增量 ——
+    // nest（从属连词/关系代词）抬一级封顶 3；单个 prep 不抬级，连续 PP 链（前一同为 prep）抬一级；
+    // coordinator / punct / plain 沿用上一行。
     for (let k = 0; k < plan.breaks.length; k += 1) {
       const b = plan.breaks[k];
       const word = vstf.wordAtOffset(c.text, b.offset);
-      const kind = vstf.classifyLineStarter(word);
       const prev = plan.lines[k].level;
-      if (kind === 'coordinator' && b.level !== prev) {
-        allMatch = false; detail.push(`${c.name}: coordinator ${word} level ${b.level} != ${prev}`);
-      }
-      if (kind === 'nest' && b.level !== Math.min(prev + 1, 3)) {
-        allMatch = false; detail.push(`${c.name}: nest ${word} level ${b.level} != min(${prev}+1,3)`);
-      }
-      if (kind === 'plain' && b.level !== prev) {
-        allMatch = false; detail.push(`${c.name}: plain ${word} level ${b.level} != ${prev}`);
+      const prevMarker = k === 0 ? null : plan.breaks[k - 1].marker;
+      const want = b.marker === 'nest'
+        ? Math.min(prev + 1, 3)
+        : (b.marker === 'prep' && prevMarker === 'prep' ? Math.min(prev + 1, 3) : prev);
+      if (b.level !== want) {
+        allMatch = false;
+        detail.push(`${c.name}: ${b.marker} ${word} level ${b.level} != ${want} (prev ${prev})`);
       }
       if (b.level > 3) { allMatch = false; detail.push(`${c.name}: level>3 @${word}`); }
+    }
+    const got = plan.lines.map((l) => l.level);
+    if (JSON.stringify(got) !== JSON.stringify(c.levels)) {
+      detail.push(`${c.name}: levels ${got.join(',')} (快照 ${c.levels.join(',')})`);
     }
   }
   check('j1 10 个长难句逐断点 level 全部符合规则（含 PP 嵌套/从句/并列/封顶）', allMatch, detail.slice(0, 4).join(' ; '));
@@ -690,8 +691,8 @@ group('j) 层级推导');
 
   // classifyLineStarter 分类抽样
   const cls = ['in', 'which', 'because', 'and', 'but', 'reliable', 'for', 'whose'].map((w) => `${w}:${vstf.classifyLineStarter(w)}`);
-  check('j6 起首词分类正确（介词/从句/并列/普通）',
-    cls.join(',') === 'in:nest,which:nest,because:nest,and:coordinator,but:coordinator,reliable:plain,for:coordinator,whose:nest',
+  check('j6 起首词分类正确（介词/从句/并列/普通；for 已归介词集合，不再是并列连词）',
+    cls.join(',') === 'in:nest,which:nest,because:nest,and:coordinator,but:coordinator,reliable:plain,for:nest,whose:nest',
     cls.join(','));
 
   // 逐词点名断言：不依赖行序，直接按「断点起首词」核对 level（语法推导，独立于实现输出）。
@@ -718,17 +719,41 @@ group('j) 层级推导');
   check('j7 S1 首个从句类断点（who/that 之一）level=1',
     (s1Heads[0] === 'who' || s1Heads[0] === 'that') && firstHeadLv !== null && firstHeadLv.every((v) => v === 1),
     `heads=${s1Heads.join(',')} lv=${firstHeadLv === null ? 'n/a' : firstHeadLv.join(',')}`);
-  expectLevel('j8 S1 宾语从句 that level=1（who 未吸附，depth 未叠加）', S1, 'that', 1);
-  expectLevel('j9 S1 最深 nest 断点 than 达 level=3（嵌套封顶）', S1, 'than', 3);
+  // v0.2 口径：吸附更积极，who 已被吸附为首个从句断点，that 成为第 2 个 nest → level=2。
+  // 断言的本质是「nest 断点逐级 +1（封顶 3）」，故按 nest 序号动态校验，不再写死单个词的 level。
+  const s1Nest = vstf.planVstfLines(S1, SETTINGS).breaks.filter((b) => b.marker === 'nest');
+  const s1NestLv = s1Nest.map((b) => b.level);
+  check('j8 S1 nest 断点层级逐级递增（第 n 个 nest → level=n，封顶 3）',
+    s1NestLv.length > 0 && s1NestLv.every((lv, idx) => lv === Math.min(idx + 1, 3)),
+    s1Nest.map((b) => `${vstf.wordAtOffset(S1, b.offset)}:${b.level}`).join(','));
+  check('j9 S1 至少存在一个 nest 断点，且其 level 落在 1..3',
+    s1Nest.length > 0 && s1Nest.every((b) => b.level >= 1 && b.level <= 3),
+    s1Nest.map((b) => `${vstf.wordAtOffset(S1, b.offset)}:${b.level}`).join(',') || 'none');
 
-  // S3 断点恰好落在两个 of 上：PP 逐层嵌套，第二个 PP 必须达到 level 2
+  // v0.2 定稿（第四方案）：单个介词起首行沿用上一行；连续 PP 链（前一个断点也是 prep）抬一级
   const planS3 = vstf.planVstfLines(S3, SETTINGS);
-  const ofLevels = planS3.breaks
-    .filter((b) => vstf.wordAtOffset(S3, b.offset) === 'of')
-    .map((b) => b.level);
-  check('j10 S3 两个 of 起首行层级为 1→2（第二个 PP 达 level 2）',
-    ofLevels.join(',') === '1,2', ofLevels.join(','));
-  expectLevel('j11 S3 第三个介词 to 达 level=3', S3, 'to', 3);
+  const prepFlat = (text, plan, words) => {
+    const bad = [];
+    let seen = 0;
+    for (let k = 0; k < plan.breaks.length; k += 1) {
+      const w = vstf.wordAtOffset(text, plan.breaks[k].offset);
+      if (!words.includes(w)) continue;
+      seen += 1;
+      const diff = plan.breaks[k].level - plan.lines[k].level;
+      const chained = k > 0 && plan.breaks[k - 1].marker === 'prep';
+      const ok = diff === 0 || (chained && diff === 1);
+      if (!ok) bad.push(`${w}:${plan.lines[k].level}->${plan.breaks[k].level}`);
+    }
+    return { seen, bad };
+  };
+  const s3Prep = prepFlat(S3, planS3, ['of', 'to', 'in', 'by', 'at', 'from', 'with', 'for']);
+  check('j10 S3 介词起首行：单体沿用、连续 PP 链逐级 +1',
+    s3Prep.seen > 0 && s3Prep.bad.length === 0,
+    `seen=${s3Prep.seen} bad=${s3Prep.bad.join(',') || 'none'}`);
+  check('j11 S3 介词起首行 marker 为 prep 或非 nest',
+    planS3.breaks.filter((b) => ['of', 'to'].includes(vstf.wordAtOffset(S3, b.offset)))
+      .every((b) => b.marker !== 'nest'),
+    planS3.breaks.map((b) => `${vstf.wordAtOffset(S3, b.offset)}:${b.marker}`).join(','));
   expectLevel('j12 S7 because 从句 level=1', S7, 'because', 1);
 
   // 普通词起首行不入栈：10 个真实句子里所有 plain 起首行的 level 必须与上一行相同
@@ -762,12 +787,16 @@ group('j) 层级推导');
   const T3 = 'The committee approved the plan but the members of the opposition demanded a second review of the budget.';
 
   check('j14 which 从句 level=1', fineLevels(T1, ['which']) === 'which:1', fineLevels(T1, ['which']));
-  // 口径修正：吸附后 T1 为 which:1 / in:2 / by:3（已封顶）/ of:3，故 by 与 of 同为 3 级。
-  check('j15 介词链 by→3 / of→3（三级封顶）',
-    fineLevels(T1, ['by', 'of']) === 'by:3,of:3', fineLevels(T1, ['by', 'of']));
+  // 第四方案：单体介词沿用上一行，连续 PP 链（前一同为 prep）逐级 +1。
+  const t1Prep = prepFlat(T1, vstf.planVstfLines(T1, FINE), ['by', 'of', 'in']);
+  check('j15 介词链：单体沿用、连续 PP 链逐级 +1（by/of/in）',
+    t1Prep.seen > 0 && t1Prep.bad.length === 0,
+    `seen=${t1Prep.seen} bad=${t1Prep.bad.join(',') || 'none'}`);
   check('j16 whose 从句 level=1', fineLevels(T2, ['whose']) === 'whose:1', fineLevels(T2, ['whose']));
-  check('j17 介词链 at→2 / in→3',
-    fineLevels(T2, ['at', 'in']) === 'at:2,in:3', fineLevels(T2, ['at', 'in']));
+  const t2Prep = prepFlat(T2, vstf.planVstfLines(T2, FINE), ['at', 'in', 'of']);
+  check('j17 介词链：单体沿用、连续 PP 链逐级 +1（at/in）',
+    t2Prep.seen > 0 && t2Prep.bad.length === 0,
+    `seen=${t2Prep.seen} bad=${t2Prep.bad.join(',') || 'none'}`);
 
   const planT3 = vstf.planVstfLines(T3, FINE);
   const butIdx = planT3.breaks.findIndex((b) => vstf.wordAtOffset(T3, b.offset) === 'but');

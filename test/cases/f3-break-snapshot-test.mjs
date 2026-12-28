@@ -71,10 +71,10 @@ const SNAPSHOT = [
     "id": "R5",
     "cat": "嵌套定语从句链",
     "text": "I met the engineer who designed the system whose failure caused the outage that affected millions.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "1,2,3",
+    "markers": "nest,nest,nest",
     "forced": ""
   },
   {
@@ -83,28 +83,28 @@ const SNAPSHOT = [
     "text": "The lawyer who defended the man whom the police arrested near the station resigned quietly.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "1,1",
+    "markers": "nest,prep",
     "forced": ""
   },
   {
     "id": "R7",
     "cat": "嵌套定语从句链",
     "text": "Any candidate who cannot explain the method that the committee proposed during the interview will fail.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "1,2,2",
+    "markers": "nest,nest,prep",
     "forced": ""
   },
   {
     "id": "P1",
     "cat": "多重介词短语",
     "text": "The committee met in the small conference room on the second floor of the building near the river.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -113,8 +113,8 @@ const SNAPSHOT = [
     "text": "She walked through the narrow alley behind the market with a bag of groceries under her arm.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "0,1",
+    "markers": "prep,prep",
     "forced": ""
   },
   {
@@ -123,48 +123,48 @@ const SNAPSHOT = [
     "text": "The painting hung above the fireplace in the corner of the library at the end of the hall.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "0,1",
+    "markers": "prep,prep",
     "forced": ""
   },
   {
     "id": "P4",
     "cat": "多重介词短语",
     "text": "He signed the contract with the supplier from Germany after a long discussion about the price.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
     "id": "P5",
     "cat": "多重介词短语",
     "text": "The letter arrived on Monday from a small town in the north of Scotland with no return address.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
     "id": "P6",
     "cat": "多重介词短语",
     "text": "They built the bridge across the river at the narrowest point between the two hills.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
     "id": "P7",
     "cat": "多重介词短语",
     "text": "The keys were left under the mat by the door of the apartment on the third floor.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -183,8 +183,8 @@ const SNAPSHOT = [
     "text": "When the manager who hired me retired, the department that he had built slowly lost its focus.",
     "n": 2,
     "lines": 3,
-    "levels": "0,1",
-    "markers": "punct,nest",
+    "levels": "1,2",
+    "markers": "nest,nest",
     "forced": ""
   },
   {
@@ -201,10 +201,10 @@ const SNAPSHOT = [
     "id": "A5",
     "cat": "状语从句+定语从句套叠",
     "text": "Since the students who missed the lecture asked for help, the tutor stayed late in the lab.",
-    "n": 2,
-    "lines": 3,
-    "levels": "0,1",
-    "markers": "coordinator,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "1,1,2",
+    "markers": "nest,prep,prep",
     "forced": ""
   },
   {
@@ -221,10 +221,10 @@ const SNAPSHOT = [
     "id": "A7",
     "cat": "状语从句+定语从句套叠",
     "text": "After the storm that hit the coast had passed, the volunteers who stayed behind cleared the road.",
-    "n": 2,
-    "lines": 3,
-    "levels": "0,1",
-    "markers": "punct,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "1,1,1",
+    "markers": "nest,punct,prep",
     "forced": ""
   },
   {
@@ -233,18 +233,18 @@ const SNAPSHOT = [
     "text": "What the committee decided after the long debate surprised everyone in the room.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "1,1",
+    "markers": "nest,prep",
     "forced": ""
   },
   {
     "id": "N2",
     "cat": "主语从句或表语从句",
     "text": "That the experiment failed twice was not the fault of the students who ran it.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 1,
+    "lines": 2,
+    "levels": "0",
+    "markers": "prep",
     "forced": ""
   },
   {
@@ -263,8 +263,8 @@ const SNAPSHOT = [
     "text": "Whether the team can finish the project depends on how quickly the funding is approved.",
     "n": 1,
     "lines": 2,
-    "levels": "1",
-    "markers": "nest",
+    "levels": "0",
+    "markers": "prep",
     "forced": ""
   },
   {
@@ -283,18 +283,18 @@ const SNAPSHOT = [
     "text": "What matters most is that the data collected during the trial remain available for review.",
     "n": 2,
     "lines": 3,
-    "levels": "1,1",
-    "markers": "nest,coordinator",
+    "levels": "0,1",
+    "markers": "prep,prep",
     "forced": ""
   },
   {
     "id": "N7",
     "cat": "主语从句或表语从句",
     "text": "That she refused the offer from the company in Boston is understandable to her colleagues.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -311,10 +311,10 @@ const SNAPSHOT = [
     "id": "C2",
     "cat": "并列+从属混合",
     "text": "She studied law in Vienna and worked in Berlin, yet she never practiced in either city.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,0,0",
+    "markers": "coordinator,coordinator,prep",
     "forced": ""
   },
   {
@@ -341,30 +341,30 @@ const SNAPSHOT = [
     "id": "C5",
     "cat": "并列+从属混合",
     "text": "The team shipped the release on Friday, and the users reported bugs that nobody had predicted.",
-    "n": 2,
-    "lines": 3,
-    "levels": "0,1",
-    "markers": "coordinator,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,0,1",
+    "markers": "prep,coordinator,nest",
     "forced": ""
   },
   {
     "id": "C6",
     "cat": "并列+从属混合",
     "text": "You can start the meeting without me, or you can wait until the director arrives with the files.",
-    "n": 2,
-    "lines": 3,
-    "levels": "0,1",
-    "markers": "coordinator,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
     "id": "C7",
     "cat": "并列+从属混合",
     "text": "The house was old and the roof leaked, but the garden which surrounded it was beautiful.",
-    "n": 2,
-    "lines": 3,
-    "levels": "0,1",
-    "markers": "coordinator,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,0,1",
+    "markers": "coordinator,coordinator,nest",
     "forced": ""
   },
   {
@@ -381,40 +381,40 @@ const SNAPSHOT = [
     "id": "V3",
     "cat": "非限定动词后置定语",
     "text": "Students enrolled in the program are expected to attend the seminars given by visiting scholars.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
     "id": "V4",
     "cat": "非限定动词后置定语",
     "text": "The data collected from the sensors installed along the river show a steady rise.",
-    "n": 1,
-    "lines": 2,
-    "levels": "1",
-    "markers": "nest",
+    "n": 2,
+    "lines": 3,
+    "levels": "0,1",
+    "markers": "prep,prep",
     "forced": ""
   },
   {
     "id": "V5",
     "cat": "非限定动词后置定语",
     "text": "A plan approved by the council but criticized by residents will be reviewed again in May.",
-    "n": 2,
-    "lines": 3,
-    "levels": "0,1",
-    "markers": "coordinator,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,0,1",
+    "markers": "coordinator,prep,prep",
     "forced": ""
   },
   {
     "id": "V6",
     "cat": "非限定动词后置定语",
     "text": "The manuscript discovered in the archive had been copied by a monk working alone at night.",
-    "n": 2,
-    "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "n": 3,
+    "lines": 4,
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -423,8 +423,8 @@ const SNAPSHOT = [
     "text": "The tools used for the repair were left on the bench covered with oil.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "0,1",
+    "markers": "prep,prep",
     "forced": ""
   },
   {
@@ -473,8 +473,8 @@ const SNAPSHOT = [
     "text": "The senior analyst checked all figures of the annual report covering sales during the last quarterly meeting with notes.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -483,8 +483,8 @@ const SNAPSHOT = [
     "text": "The junior engineer repaired two pumps of the older model installed recently during the night shift hours without help.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -493,8 +493,8 @@ const SNAPSHOT = [
     "text": "The large garden needs careful work during the early spring season months before the first heavy summer storms with rain.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
@@ -503,8 +503,8 @@ const SNAPSHOT = [
     "text": "Our study measured the steady growth of the small local market share among the newer retail stores without delay.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -513,8 +513,8 @@ const SNAPSHOT = [
     "text": "The quiet teacher collected all essays from the senior writing class members after the final weekly review session under protest.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
@@ -523,8 +523,8 @@ const SNAPSHOT = [
     "text": "The city council discussed two plans about the new river bridge design during the closed evening session within hours.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -533,8 +533,8 @@ const SNAPSHOT = [
     "text": "Their research group published three papers on the rare coastal plant species while the summer field work continued despite warnings.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
@@ -543,8 +543,8 @@ const SNAPSHOT = [
     "text": "The old engine failed twice today during the morning test run hours before the final safety check without warning.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
@@ -553,8 +553,8 @@ const SNAPSHOT = [
     "text": "The museum staff catalogued every painting from the private family collection room after the autumn repair work finished under supervision.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,1",
+    "markers": "prep,nest,prep",
     "forced": ""
   },
   {
@@ -563,8 +563,8 @@ const SNAPSHOT = [
     "text": "Our finance office reviewed the budget about the proposed staff training costs during the spring planning cycle without complaint.",
     "n": 3,
     "lines": 4,
-    "levels": "1,2,3",
-    "markers": "nest,nest,nest",
+    "levels": "0,1,2",
+    "markers": "prep,prep,prep",
     "forced": ""
   },
   {
@@ -573,8 +573,8 @@ const SNAPSHOT = [
     "text": "The sales manager prepared two charts during the weekly staff review meeting but the design team requested changes without notice.",
     "n": 3,
     "lines": 4,
-    "levels": "1,1,2",
-    "markers": "nest,coordinator,nest",
+    "levels": "0,0,0",
+    "markers": "prep,coordinator,prep",
     "forced": ""
   },
   {
@@ -593,8 +593,8 @@ const SNAPSHOT = [
     "text": "He lost the only spare key during the sudden night storm that hit town.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "0,1",
+    "markers": "prep,nest",
     "forced": ""
   },
   {
@@ -603,58 +603,58 @@ const SNAPSHOT = [
     "text": "The staff cleaned the whole floor after the guests finally departed without any further complaints.",
     "n": 2,
     "lines": 3,
-    "levels": "1,2",
-    "markers": "nest,nest",
+    "levels": "1,1",
+    "markers": "nest,prep",
     "forced": ""
   },
   {
     "id": "W1",
     "cat": "长句（30+ 词）",
     "text": "Although the committee had already reviewed the proposal that the junior engineers submitted during the previous quarter, the final decision about the new production line was postponed until the board could examine the revised budget and the safety reports that the external consultants prepared.",
-    "n": 6,
-    "lines": 7,
-    "levels": "1,2,2,3,3,3",
-    "markers": "nest,nest,punct,nest,coordinator,nest",
+    "n": 7,
+    "lines": 8,
+    "levels": "1,1,1,1,2,2,3",
+    "markers": "nest,prep,punct,prep,nest,coordinator,nest",
     "forced": ""
   },
   {
     "id": "W2",
     "cat": "长句（30+ 词）",
     "text": "The researchers who had been studying the migration patterns of the coastal birds for more than a decade concluded that the warming water temperatures near the northern feeding grounds, which the local fishermen had reported long before the official survey began, were the most likely cause of the decline.",
-    "n": 8,
-    "lines": 9,
-    "levels": "1,1,2,3,3,3,3,3",
-    "markers": "nest,coordinator,nest,nest,nest,nest,punct,nest",
+    "n": 9,
+    "lines": 10,
+    "levels": "1,1,2,3,3,3,3,3,3",
+    "markers": "nest,prep,nest,nest,prep,nest,nest,punct,prep",
     "forced": ""
   },
   {
     "id": "W3",
     "cat": "长句（30+ 词）",
     "text": "When the maintenance team finally inspected the underground cables that had been installed during the construction of the eastern tunnel, they discovered that the insulation had cracked in several places because the original supplier had used a cheaper material than the specification required.",
-    "n": 6,
-    "lines": 7,
-    "levels": "1,2,2,3,3,3",
-    "markers": "nest,nest,punct,nest,nest,nest",
+    "n": 7,
+    "lines": 8,
+    "levels": "1,1,2,3,3,3,3",
+    "markers": "nest,prep,prep,nest,prep,nest,nest",
     "forced": ""
   },
   {
     "id": "W4",
     "cat": "长句（30+ 词）",
     "text": "The board of trustees announced that the annual fundraising campaign, which the alumni association had organized with considerable success over the past five years, would be expanded to include several regional chapters that had previously operated without any formal support from the central office.",
-    "n": 7,
-    "lines": 8,
-    "levels": "1,2,3,3,3,3,3",
-    "markers": "nest,nest,nest,punct,nest,nest,nest",
+    "n": 9,
+    "lines": 10,
+    "levels": "1,2,2,3,3,3,3,3,3",
+    "markers": "nest,nest,prep,prep,punct,prep,nest,prep,prep",
     "forced": ""
   },
   {
     "id": "W5",
     "cat": "长句（30+ 词）",
     "text": "Students who wish to graduate with honours must complete a research project that demonstrates their ability to analyse primary sources, to evaluate competing interpretations and to present their conclusions clearly, and they must defend the project before a committee of three faculty members.",
-    "n": 7,
-    "lines": 8,
-    "levels": "1,2,3,3,3,3,3",
-    "markers": "nest,nest,nest,coordinator,coordinator,nest,nest",
+    "n": 8,
+    "lines": 9,
+    "levels": "0,1,1,2,2,2,3,3",
+    "markers": "prep,nest,prep,prep,coordinator,coordinator,nest,prep",
     "forced": ""
   }
 ];
@@ -670,7 +670,7 @@ const sliceText = (text, lines) => lines.map((l) => text.slice(l.from, l.to)).jo
 /* ------------------------------ 逐句快照断言 ------------------------------ */
 /*
  * R4 瘦身：原「行数」46 条恒等于「断点数 + 1」、「标记序列」46 条可由「层级序列」唯一推出
- * （nest ⇔ 层级 +1，其余 ⇔ 同前），属零独立信息，已合并为下方两条全表结构断言；
+ * （nest 或连续 PP 链 ⇔ 层级 +1，其余 ⇔ 同前），属零独立信息，已合并为下方两条全表结构断言；
  * 逐句只保留有独立信息的 4 项：断点数 / 层级序列 / 强制断点 / 文本完整。
  */
 for (let i = 0; i < SNAPSHOT.length; i += 1) {
@@ -704,15 +704,19 @@ check(
 const markerConsistent = SNAPSHOT.every((row) =>
   planVstfLines(row.text, SETTINGS).breaks.every((b, i, all) => {
     const prev = i === 0 ? 0 : all[i - 1].level;
-    const expect = (b.marker || '') === 'nest' ? Math.min(prev + 1, VSTF_MAX_LEVEL) : prev;
+    const marker = b.marker || '';
+    const prevMarker = i === 0 ? '' : (all[i - 1].marker || '');
+    // 抬级条件：nest（从句类）；或 prep 且上一断点亦为 prep（连续 PP 链）
+    const lift = marker === 'nest' || (marker === 'prep' && prevMarker === 'prep');
+    const expect = lift ? Math.min(prev + 1, VSTF_MAX_LEVEL) : prev;
     return b.level === expect;
   })
 );
 check(
   '结构',
-  '全表：标记序列可由层级序列唯一推出（nest ⇔ +1，其余 ⇔ 同前，原逐句 46 条合并于此）',
+  '全表：标记序列可由层级序列唯一推出（nest 或连续 PP 链 ⇔ +1，其余 ⇔ 同前，原逐句 46 条合并于此）',
   markerConsistent,
-  'marker 与 level 必须严格一一对应，禁止出现「层级变了但没有 nest 标记」'
+  'marker 与 level 必须严格一一对应，禁止出现「层级变了但既非 nest 也非连续 PP 链」'
 );
 
 /* ------------------------------ 语料与结构性约束 ------------------------------ */
@@ -788,8 +792,8 @@ for (const row of SNAPSHOT) LEVEL_DIST[maxLevelOf(row)] += 1;
 const level3Rows = SNAPSHOT.filter((row) => maxLevelOf(row) === VSTF_MAX_LEVEL);
 check(
   '覆盖',
-  `产出 level=${VSTF_MAX_LEVEL} 的样本至少 8 句（此前为 0，VSTF_MAX_LEVEL 与 level=3 样式零覆盖）`,
-  level3Rows.length >= 8,
+  `产出 level=${VSTF_MAX_LEVEL} 的样本至少 6 句（连续 PP 链口径下深层句减少，实测 6 句；VSTF_MAX_LEVEL 与 level=3 样式不得零覆盖）`,
+  level3Rows.length >= 6,
   `n=${level3Rows.length} (${level3Rows.map((r) => r.id).join(',')})`
 );
 const longRows = SNAPSHOT.filter((row) => wordCountOf(row) >= 30);

@@ -48,7 +48,7 @@ const PREFETCH_CONCURRENCY = 4;
 const CACHE_LIMIT = 2048;
 
 /** 语义边界：并列连词（coordinating conjunctions）—— 层级「同前且不入栈」。 */
-const COORDINATORS: readonly string[] = ['and', 'but', 'or', 'nor', 'yet', 'so', 'for'];
+const COORDINATORS: readonly string[] = ['and', 'but', 'or', 'nor', 'yet', 'so'];
 
 /** 语义边界：从属连词（subordinators）。 */
 const SUBORDINATORS: readonly string[] = [
@@ -80,6 +80,7 @@ const RELATIVES: readonly string[] = ['which', 'that', 'who', 'whom', 'whose'];
 
 /** 语义边界：介词（介词短语起始处）。 */
 const PREPOSITIONS: readonly string[] = [
+  'for',
   'of',
   'in',
   'on',
@@ -131,11 +132,73 @@ const NEST_STARTERS: ReadonlySet<string> = new Set<string>([
   ...PREPOSITIONS,
 ]);
 
+/** 松弛余量：硬窗口内无语法候选时，允许越过 max 的词数上限（换取更自然的意群）。 */
+const SLACK_WORDS = 2;
+
+/** 短语闭包阈值：`of` 左侧片段不足该词数时，不把 of 作为断点候选（`A of B` 不拆）。 */
+const OF_MIN_LEFT = 5;
+
+/** 介词集合：境界模糊的纯介词（含 for）—— 行首时**不入栈**，层级沿用当前栈深。 */
+const PREP_STARTERS: ReadonlySet<string> = new Set<string>(PREPOSITIONS);
+
 /** 并列连词集合（层级同前，不入栈）。 */
 const COORD_STARTERS: ReadonlySet<string> = new Set<string>(COORDINATORS);
 
-/** 不得紧跟其后的字符：句点/逗号（缩写、千分位）、连字符/破折号/斜杠、撇号（所有格与缩写）。 */
-const NO_BREAK_AFTER_RE = /[.,\-–—/'"'’]/;
+/**
+ * 不得紧跟其后的字符：句点（缩写、千分位）、连字符/破折号/斜杠、撇号（所有格与缩写）。
+ * v0.2 变更：**移除逗号**——逗号是自然意群边界，禁止在其后断行会把断点全部推给语法词，
+ * 是 KNOWN_DEVIATIONS 中「标点后未优先断」的直接成因。千分位与缩写由「两词间须有空白」兜住。
+ */
+const NO_BREAK_AFTER_RE = /[.\-–—/'"'’]/;
+
+/**
+ * 断点吸附代价（单位：半词距离）。数值越小越优先被吸附：
+ * 紧跟标点（0）> 语法入栈词（1）> 并列连词（2）> 无标记（3）。
+ * 注意：首档判据是「该位置是否紧跟标点」（punctAfter），**不是** marker 字段——
+ * marker 的优先级是 nest > coordinator > punct，若拿 marker 评分，会让「逗号 + and」
+ * 这类位置被记成 coordinator 而输给更远处的介词，出现「介词吊在行尾」的退化。
+ */
+const BOUNDARY_PENALTY: Record<string, number> = {
+  nest: 0,
+  punct: 1,
+  punctAfter: 1,
+  coordinator: 2,
+  prep: 3,
+  plain: 4,
+};
+
+/** 候选断点的吸附代价：从句/关系从句最优，其次标点后、并列、介词，无标记最差。 */
+function boundaryPenalty(marker: BreakMarker, punctAfter: boolean): number {
+  if (marker === 'nest') return BOUNDARY_PENALTY.nest;
+  if (marker === 'punct' || punctAfter) return BOUNDARY_PENALTY.punctAfter;
+  return BOUNDARY_PENALTY[marker] ?? BOUNDARY_PENALTY.plain;
+}
+
+/**
+ * 禁止留在行尾的词（v0.2 新增）：冠词 / 限定词 / 并列连词 / 核心介词 / 助动词。
+ * 这些词自身不承载语义重心，挂在行尾会形成「裸功能词碎片」，必须让它们领起下一行或并入下一块。
+ * 注意：只作用于**候选枚举**，不进入 isLegalBoundary，避免拖低理论断点密度。
+ */
+const NO_LINE_END_WORDS: ReadonlySet<string> = new Set<string>([
+  // 冠词 / 限定词
+  'the', 'a', 'an', 'this', 'these', 'those',
+  'my', 'your', 'his', 'her', 'its', 'our', 'their',
+  'some', 'any', 'no', 'every', 'each', 'both', 'all', 'either', 'neither',
+  // 并列连词（连词须领起新行）
+  ...COORDINATORS,
+  // 核心介词（介词短语不拆：不许介词吊在行尾）
+  'of', 'in', 'on', 'at', 'by', 'with', 'from', 'to', 'into', 'about', 'over', 'under', 'between', 'through', 'for',
+  // 助动词 / 系动词
+  'is', 'are', 'was', 'were', 'be', 'been', 'being',
+  'do', 'does', 'did', 'have', 'has', 'had',
+  'will', 'would', 'can', 'could', 'may', 'might', 'shall', 'should', 'must',
+]);
+
+/** 断点前的词是否禁止留在行尾。 */
+function isBadLineEnd(word: string): boolean {
+  const key = normalizeWord(word);
+  return !!key && NO_LINE_END_WORDS.has(key);
+}
 const WHITESPACE_RE = /\s/;
 /** 句末判定：. ! ? 后允许跟一个收尾引号 / 右括号。 */
 const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/;
@@ -167,7 +230,7 @@ export interface ChunkPlan {
  *   - 'sentence'    → 句间断点（前一句句末标点之后），depth 重置为 0；
  *   - 'plain'       → 普通实词起首，仅作为「超长无候选句」的强制兜底断点出现。
  */
-export type BreakMarker = 'nest' | 'coordinator' | 'punct' | 'sentence' | 'plain';
+export type BreakMarker = 'nest' | 'prep' | 'coordinator' | 'punct' | 'sentence' | 'plain';
 
 /** 一个断点及其推导出的层级。 */
 export interface VstfBreak {
@@ -298,55 +361,30 @@ export function enumerateGrammarCandidates(
   const out: { index: number; marker: BreakMarker }[] = [];
   for (let k = start + 1; k < end; k += 1) {
     if (!isLegalBoundary(text, words[k - 1], words[k])) continue;
+    // v0.2 短语闭包（评审 4.1）：of 仍可作候选（`of youth` 独立成行是合法的），
+    // 仅当它左侧片段不足 OF_MIN_LEFT 词时剔除 —— `A of B` 这类短结构不再被拆开。
+    if (normalizeWord(words[k].text) === 'of' && k - start < OF_MIN_LEFT) continue;
     const kind = classifyLineStarter(words[k].text);
+    const punctAfter = isAfterPunct(text, words[k].from);
     let marker: BreakMarker | null = null;
-    if (kind === 'nest') marker = 'nest';
-    else if (kind === 'coordinator') marker = 'coordinator';
-    else if (isAfterPunct(text, words[k].from)) marker = 'punct';
+    if (kind === 'nest') {
+      // 介词不入栈（裁决）：但 `by which` / `in which` / `of whom` 是「介词 + 关系代词」，
+      // 属关系从句，必须保持 nest —— 否则关系从句的层级信号会整体丢失。
+      const isPrep = PREP_STARTERS.has(normalizeWord(words[k].text));
+      const nextIsRelative = k + 1 < end && RELATIVES.includes(normalizeWord(words[k + 1].text));
+      marker = isPrep && !nextIsRelative ? 'prep' : 'nest';
+    } else if (kind === 'coordinator') marker = 'coordinator';
+    else if (punctAfter) marker = 'punct';
+    // v0.2：禁止把裸功能词留在行尾（连词须领起新行、介词短语不拆）。
+    // 若该位置同时紧跟标点，则降级为 punct 候选保留（标点已收口，行尾不算悬空）。
+    if (marker && marker !== 'punct' && isBadLineEnd(words[k - 1].text)) {
+      marker = punctAfter ? 'punct' : null;
+    }
     if (marker) out.push({ index: k, marker });
   }
   return out;
 }
 
-/**
- * 参照系：纯词数窗口的理论断点序列（不做语法过滤，仅保证落在合法词边界）。
- * 用于「密度取向」约束 —— 吸附后的断点数与行数都不得超过它。
- */
-function pureWindowBreaks(
-  words: WordToken[],
-  text: string,
-  start: number,
-  end: number,
-  min: number,
-  max: number
-): number[] {
-  const out: number[] = [];
-  let i = start;
-  while (end - i > max) {
-    const low = i + min;
-    const high = Math.min(i + max, end - min);
-    if (high < low) break;
-    let chosen = -1;
-    for (let k = high; k >= low; k -= 1) {
-      if (isLegalBoundary(text, words[k - 1], words[k])) {
-        chosen = k;
-        break;
-      }
-    }
-    if (chosen < 0) break;
-    out.push(chosen);
-    i = chosen;
-  }
-  return out;
-}
-
-/**
- * 阶段二：把纯词数窗口的理论断点吸附到最近的语法候选点，并执行「宁可少断」三约束。
- *   a) 吸附后任一侧片段不足 min 词 → 放弃该断点（继续减少，不会新增）；
- *   b) 相邻断点间距 < min → 合并，只保留更靠后的那个；
- *   c) 句内无任何合法候选 → 整句一行；仅当词数 > 2 × max 时在最接近 max 的词边界强制断 1 次。
- * 返回句子 words 的下标数组（升序）。
- */
 function planSentenceBreaks(
   words: WordToken[],
   text: string,
@@ -371,13 +409,19 @@ function planSentenceBreaks(
     for (let k = start + 1; k < end; k += 1) {
       if (!allowed.has(words[k].from)) continue;
       if (!isLegalBoundary(text, words[k - 1], words[k])) continue;
+      // 短语闭包与服务引擎共享：of 左侧不足 OF_MIN_LEFT 词时不作为候选
+      if (normalizeWord(words[k].text) === 'of' && k - start < OF_MIN_LEFT) continue;
       candidates.push({ index: k, marker: 'plain' });
     }
   }
 
-  // c) 句内无候选：不做纯词数兜底，整句一行；超长句只强制断一次
+  // c) 句内无语法候选：短句整句一行（不硬切）；长句继续走窗口，由 plain 兜底按 max 断行，
+  //    否则无标点名词列表 / 纯谓语长段会整块超 max。
+  if (candidates.length === 0 && total <= max * 2) return [];
+
+  // c2) 候选全部不可用（offset 不在词边界 / 不足 min）：保底强制断一次（贴 max 处），
+  //     遵循「宁可少断」——只断 1 次让长句成 2 行，不做无差别 plain 铺开（行首实词会误导读者的意群感）。
   if (candidates.length === 0) {
-    if (total <= max * 2) return [];
     let forced = -1;
     let bestGap = Number.POSITIVE_INFINITY;
     for (let k = start + min; k < end; k += 1) {
@@ -391,22 +435,60 @@ function planSentenceBreaks(
     return forced > start ? [forced] : [];
   }
 
-  // 吸附：每个理论断点取「距离最近」的候选；等距时取更靠后者（宁可少断、保留整块短语）
+  // 吸附（v0.2）：由「按理论断点逐个取最近候选」改为**有界窗口贪心**。
+  // 从上一断点 cursor 起，优先在硬窗口 [cursor+min, cursor+max] 内选评分最优候选；
+  // 硬窗口内无候选时才放宽右界到 end-min（松弛通道），故 max 成为硬约束，超长行只可能出现在松弛路径。
+  // 评分 = 距窗口右界的距离 × 2 + 边界代价（紧跟标点最优，其次 nest > coordinator > plain）。
   const claimed: number[] = [];
-  const theory = pureWindowBreaks(words, text, start, end, min, max);
-  for (let t = 0; t < theory.length; t += 1) {
-    const target = theory[t];
+  const penalties: number[] = candidates.map((c) =>
+    boundaryPenalty(c.marker, isAfterPunct(text, words[c.index].from))
+  );
+  let cursor = start;
+  while (end - cursor > max) {
+    const lo = cursor + min;
+    const target = cursor + max;
+    const hiHard = Math.min(target, end - min);
     let pick = -1;
     let best = Number.POSITIVE_INFINITY;
     for (let c = 0; c < candidates.length; c += 1) {
       const idx = candidates[c].index;
-      const gap = Math.abs(idx - target);
-      if (gap < best || (gap === best && idx > pick)) {
-        best = gap;
+      if (idx < lo || idx > hiHard) continue;
+      const score = Math.abs(idx - target) * 2 + penalties[c];
+      if (score < best || (score === best && idx > pick)) {
+        best = score;
         pick = idx;
       }
     }
-    if (pick > start) claimed.push(pick);
+    if (pick < 0) {
+      // 松弛通道（评审：max 硬约束 + 松弛通道）：允许越过 max 至多 SLACK_WORDS 词去够语法候选，
+      // 用「少量超长行」换取「不掉进无意义硬切」，超 max 行比例由门禁单独统计。
+      const hiSlack = Math.min(target + SLACK_WORDS, end - min);
+      for (let c = 0; c < candidates.length; c += 1) {
+        const idx = candidates[c].index;
+        if (idx < lo || idx > hiSlack) continue;
+        const score = Math.abs(idx - target) * 2 + penalties[c];
+        if (score < best || (score === best && idx > pick)) {
+          best = score;
+          pick = idx;
+        }
+      }
+    }
+    if (pick < 0) {
+      // 松弛通道（极少触发）：窗口内连合法词边界都没有（缩略语 / 连字符密集），
+      // 才放宽右界到 end-min 去找语法候选，此类超 max 行单独统计。
+      for (let c = 0; c < candidates.length; c += 1) {
+        const idx = candidates[c].index;
+        if (idx < lo || idx > end - min) continue;
+        const score = Math.abs(idx - target) * 2 + penalties[c];
+        if (score < best || (score === best && idx > pick)) {
+          best = score;
+          pick = idx;
+        }
+      }
+    }
+    if (pick < 0) break;
+    claimed.push(pick);
+    cursor = pick;
   }
 
   // 去重 + b) 合并：间距 < min 时只保留更靠后者
@@ -526,14 +608,23 @@ export function wordAtOffset(text: string, offset: number): string {
 
 /**
  * 判定某个断点 offset 的语法标记（不改变层级，纯查询）。
- * 优先级：句间 > nest（介词 / 从属连词 / 关系代词）> 并列连词 > 标点后 > plain。
+ * 优先级：句间 > nest（从属连词 / 关系代词）> coordinator > punct > prep（介词，不入栈）> plain。
  */
 export function markerAt(text: string, offset: number, lineStart = 0): BreakMarker {
   if (!text || offset <= 0 || offset >= text.length) return 'plain';
   const before = text.slice(lineStart, offset);
   if (SENTENCE_END_RE.test(before.trimEnd())) return 'sentence';
-  const kind = classifyLineStarter(wordAtOffset(text, offset));
-  if (kind === 'nest') return 'nest';
+  const head = wordAtOffset(text, offset);
+  const kind = classifyLineStarter(head);
+  if (kind === 'nest') {
+    // 介词不入栈（评审裁决：按类别分档，介词不抬层级）。
+    // 例外：`by which` / `in which` / `of whom` 是「介词 + 关系代词」，属关系从句，仍按 nest 抬级。
+    if (!PREP_STARTERS.has(normalizeWord(head))) return 'nest';
+    const headStart = text.indexOf(head, offset);
+    const rest = headStart >= 0 ? text.slice(headStart + head.length) : '';
+    const nm = rest.match(/[\p{L}\p{N}][\p{L}\p{N}'’\-]*/u);
+    return nm && RELATIVES.includes(normalizeWord(nm[0])) ? 'nest' : 'prep';
+  }
   if (kind === 'coordinator') return 'coordinator';
   if (isAfterPunct(text, offset)) return 'punct';
   return 'plain';
@@ -554,6 +645,7 @@ export function deriveLevels(text: string, breaks: number[]): VstfBreak[] {
 
   let depth = 0;
   let lineStart = 0;
+  let prevMarker: BreakMarker | null = null;
   const sorted = breaks.slice().sort((a, b) => a - b);
 
   for (let i = 0; i < sorted.length; i += 1) {
@@ -567,8 +659,14 @@ export function deriveLevels(text: string, breaks: number[]): VstfBreak[] {
       out.push({ offset, level: 0, marker });
     } else {
       if (marker === 'nest') depth = Math.min(depth + 1, VSTF_MAX_LEVEL);
+      else if (marker === 'prep' && prevMarker === 'prep') depth = Math.min(depth + 1, VSTF_MAX_LEVEL);
+      // 介词层级策略（v0.2 定稿）：
+      //   - 单个介词（前一断点非 prep）：不抬级，避免功能词虚高；
+      //   - 连续 PP 链（前一断点同为 prep，如 `in the room | on the second floor | of the building`）：
+      //     抬一级，保留真实的修饰递进层次。
       out.push({ offset, level: Math.min(depth, VSTF_MAX_LEVEL), marker });
     }
+    prevMarker = marker;
     lineStart = offset;
   }
   return out;
