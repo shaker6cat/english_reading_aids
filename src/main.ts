@@ -1192,8 +1192,9 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       const ws = app && app.workspace ? app.workspace : null;
       if (!ws || typeof ws.on !== 'function' || typeof ws.offref !== 'function') return;
       const ref = ws.on('active-leaf-change', () => this.onActiveLeafChange());
-      const offref = ws.offref;
-      this.register(() => offref(ref));
+      // E6：宿主方法必须保留接收者，解构后裸调用会丢 this（offref 内部依赖 this._），
+      // 清理回调抛错会中断 Plugin.unload()，导致设置页 tab 注销被跳过、再次启用后出现重复条目。
+      this.register(() => ws.offref?.(ref));
     } catch {
       // 事件不可用时退化为「点击时现算」，不影响功能
     }
