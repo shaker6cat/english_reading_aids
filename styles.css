@@ -201,16 +201,20 @@
   color: inherit;
 }
 
-/* 6.3 渐进披露（默认关闭；开启后仅焦点块 ±1 可见，其余 display:none）
+/* 6.3 渐进披露（默认关闭；开启后仅焦点块 ±1 可见，其余 visibility:hidden）
+ *     用 visibility:hidden 而非 display:none：隐藏块仍保留占位，sizer 高度不塌陷，
+ *     滚动条长度与可达范围保持稳定（D7）。visibility:hidden 元素不可聚焦、不被读屏
+ *     朗读且 pointer-events:none，无障碍与交互语义均优于 opacity:0。
  *     C7 排除区 MUST 永远可见：把排除清单并入本规则的 :not() 链。
  *     若改成另一条 `display: block` 恢复规则，会因特异性 (0,3,1) 低于本规则
- *     (0,5,0) 而失效（display:none 仍然生效）。
+ *     (0,5,0) 而失效。
  *     排除清单（顶层块）：pre / .table-wrapper / .internal-embed / .markdown-embed /
  *     .frontmatter / .frontmatter-container / mjx-container / .math / .html-block /
  *     iframe / video / audio / canvas / svg */
 [data-rdx="on"][data-rdx-progressive="on"] .markdown-preview-sizer
   > :not([data-rdx-block="focus"]):not([data-rdx-block="peek"]):not(:is(pre,.table-wrapper,.internal-embed,.markdown-embed,.frontmatter,.frontmatter-container,mjx-container,.math,.html-block,iframe,video,audio,canvas,svg)) {
-  display: none;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* 6.4 可选 opacity 叠加（音频/无障碍降级场景由插件按需打开） */
@@ -240,11 +244,13 @@
     color: inherit !important;
     opacity: 1 !important;
     display: block !important;
+    visibility: visible !important;
   }
 
   /* 渐进披露在未开启 F4（无 data-rdx-dim）时同样要复位，单独兜底 */
   [data-rdx="on"][data-rdx-progressive="on"] .markdown-preview-sizer > * {
     display: block !important;
+    visibility: visible !important;
   }
 
   /* F2：颜色由插件写 inline style，打印必须复位为正文色 */

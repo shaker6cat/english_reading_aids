@@ -108,12 +108,18 @@ function nextFrame(anchor: Node | null): Promise<void> {
   });
 }
 
-/** 把 post processor 的块级元素映射到 F4 需要的容器级 root（其直接子元素才是「块」）。 */
+/**
+ * 把 post processor 的块级元素映射到 F4 需要的容器级 root（其直接子元素才是「块」）。
+ *
+ * D1 修复：只承认「已挂载且能命中最外层 sizer」的块。post processor 早期收到的块可能尚未
+ * 插入文档，此时 closest 找不到 sizer，若回退到 el.parentElement 会得到一个游离父节点，
+ * 其作为 containerPaths 的键与后续真实 sizer 永不相等，导致 F3/F4 全程判空（D1 根因）。
+ * 未挂载一律返回 null，交由调用方跳过本次渲染（已挂载的块会在下一轮 post processor 中重入）。
+ */
 function resolveContainer(el: HTMLElement | null): HTMLElement | null {
-  if (!el) return null;
+  if (!el || !el.isConnected) return null;
   const sizer = el.closest(SIZER_SELECTOR);
-  if (sizer instanceof HTMLElement) return sizer;
-  return el.parentElement;
+  return sizer instanceof HTMLElement ? sizer : null;
 }
 
 /** 配置合并：只做逐段浅合并，遇到非法预设 / 非法组合时收敛到合法值（§6.2 入口校验）。 */
@@ -194,6 +200,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
   private renderEpoch = 0;
   /** F3 运行态按钮（状态栏）：阅读视图可点，编辑模式置灰。 */
   private chunkBtnEl: HTMLElement | null = null;
+  /** D10：已打开设置页的刷新回调集合（外部入口改动配置后广播，见 notifySettingsChanged）。 */
+  private settingsListeners = new Set<() => void>();
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -276,12 +284,41 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.chunkProvider = null;
     this.statusEl = null;
     this.chunkBtnEl = null;
+    // D10：设置页订阅一并失效，避免卸载后仍持有回调。
+    this.settingsListeners.clear();
   }
 
   // ---------------------------------------------------------------- 宿主契约
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  /**
+   * D10：设置页订阅入口（RdSettingsHost.subscribeSettings 的实现）。
+   * 只供设置页在 display() 时注册，返回退订函数。
+   */
+  subscribeSettings(listener: () => void): () => void {
+    this.settingsListeners.add(listener);
+    return () => {
+      this.settingsListeners.delete(listener);
+    };
+  }
+
+  /**
+   * D10：广播配置变更。
+   * 仅由**非设置页入口**调用（命令面板 / 全开全关 / 切换预设 / 进入精读模式），
+   * 设置页自身改动走 RdSettingsTab.commit() → display()，不经过这里，故不会形成回环。
+   */
+  private notifySettingsChanged(): void {
+    if (this.settingsListeners.size === 0) return;
+    this.settingsListeners.forEach((listener) => {
+      try {
+        listener();
+      } catch (error) {
+        console.error('[english-reading] 设置页刷新回调异常：', error);
+      }
+    });
   }
 
   /** 配置变化后的统一重建入口：原子关闭旧效果 → 应用新效果。 */
@@ -313,7 +350,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     // 笔记身份：post processor 的 sourcePath 是「单篇会话级开关」的唯一来源。
     const container = resolveContainer(el);
     const sourcePath = this.resolveSourcePath(context, container);
-    if (container && sourcePath) this.bindContainer(container, sourcePath);
+    if (container && container.isConnected && sourcePath) this.bindContainer(container, sourcePath);
 
     // C9 取消保护：任何 await 之后都必须复核「插件仍启用 / 节点仍在文档 / 代次未变」。
     const epoch = this.renderEpoch;
@@ -450,10 +487,13 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     return '';
   }
 
-  /** 按笔记路径取容器：优先映射表，其次回落到「激活 MarkdownView 的阅读视图容器」。 */
+  /** 按笔记路径取容器：优先映射表，其次按 leaf 反查（D1 修复），最后回落激活视图。 */
   private containerOfNote(sourcePath: string): HTMLElement | null {
     const mapped = this.noteContainers.get(sourcePath);
     if (mapped && mapped.isConnected) return mapped;
+    // D1 修复：复用 leaf 遍历反查容器，不再只依赖 noteContainers + 激活视图。
+    const scanned = this.containerOfNoteByLeaves(sourcePath);
+    if (scanned) return scanned;
     const view = this.activeMarkdownView();
     const file = view ? view.file : null;
     if (!view || !file || file.path !== sourcePath) return null;
@@ -461,6 +501,65 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     if (!root) return null;
     const sizer = root.querySelector<HTMLElement>(SIZER_SELECTOR);
     return sizer ?? root.querySelector<HTMLElement>(PREVIEW_SELECTOR);
+  }
+
+  /**
+   * 遍历 markdown leaf（getLeavesOfType('markdown')），取路径匹配的 leaf 的容器级 root。
+   *
+   * v1.0 Known Limitation（KL-1）：该遍历天然含 popout 窗口的 leaf，
+   * 但 v1.0 只保证主编辑区窗口的渲染链路（见 §3.5.1 KL-1），popout 内的渲染不保证生效。
+   */
+  private containerOfNoteByLeaves(sourcePath: string): HTMLElement | null {
+    if (!sourcePath) return null;
+    const views = this.markdownLeaves();
+    for (let i = 0; i < views.length; i += 1) {
+      const file = views[i].file;
+      if (!file || typeof file.path !== 'string' || file.path !== sourcePath) continue;
+      const root = views[i].containerEl;
+      if (!root) continue;
+      const sizer = root.querySelector<HTMLElement>(SIZER_SELECTOR);
+      const found = sizer ?? root.querySelector<HTMLElement>(PREVIEW_SELECTOR);
+      if (found && found.isConnected) return found;
+    }
+    return null;
+  }
+
+  /**
+   * 由容器自下而上推导所属笔记路径：遍历 markdown leaf，containerEl.contains(container) 命中即返回。
+   * 失败返回空串。与 containerOfNoteByLeaves 共用同一套 leaf 遍历口径。
+   */
+  private containerSourcePath(container: HTMLElement | null): string {
+    if (!container) return '';
+    const views = this.markdownLeaves();
+    for (let i = 0; i < views.length; i += 1) {
+      const root = views[i].containerEl;
+      if (!root || !root.contains(container)) continue;
+      const file = views[i].file;
+      if (file && typeof file.path === 'string') return file.path;
+    }
+    return '';
+  }
+
+  /** 取全部 markdown leaf 的视图（含 popout leaf；渲染链路仍按 KL-1 只保证主窗口）。 */
+  private markdownLeaves(): MarkdownView[] {
+    const out: MarkdownView[] = [];
+    try {
+      const app = this.app as unknown as {
+        workspace?: { getLeavesOfType?: (type: string) => unknown[] };
+      };
+      const ws = app && app.workspace ? app.workspace : null;
+      if (!ws || typeof ws.getLeavesOfType !== 'function') return out;
+      const leaves = ws.getLeavesOfType('markdown');
+      if (!leaves || typeof leaves.length !== 'number') return out;
+      for (let i = 0; i < leaves.length; i += 1) {
+        const leaf = leaves[i] as { view?: unknown } | null;
+        const view = leaf && leaf.view ? leaf.view : null;
+        if (view instanceof MarkdownView) out.push(view);
+      }
+    } catch {
+      return out;
+    }
+    return out;
   }
 
   /** 建立「笔记 ↔ 容器」双向映射（WeakMap 反查 + Map 正查）。 */
@@ -518,10 +617,21 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     return this.chunkSession.get(path) === true;
   }
 
-  /** 按容器读 F3 运行态：先反查容器所属笔记，再读会话态。 */
+  /**
+   * 按容器读 F3 运行态：三级回退（D1 修复）。
+   * 1) containerPaths 反查；2) containerSourcePath 自下而上推导；3) activeNotePath 兜底。
+   * 第 2 级命中即回写 bindContainer（自愈），弥补游离块造成的「键不一致」缺口。
+   */
   private isChunkEnabledForContainer(container: HTMLElement | null): boolean {
     if (!container) return false;
-    return this.isChunkEnabledForPath(this.containerPaths.get(container) ?? '');
+    const known = this.containerPaths.get(container);
+    if (known) return this.isChunkEnabledForPath(known);
+    const derived = this.containerSourcePath(container);
+    if (derived) {
+      this.bindContainer(container, derived);
+      return this.isChunkEnabledForPath(derived);
+    }
+    return this.isChunkEnabledForPath(this.activeNotePath());
   }
 
   /** STAGE 0：收集可标注文本节点数量（排除区内的文本一律跳过，C7）。 */
@@ -676,7 +786,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     }
   }
 
-  /** 收集当前所有 Reading View 的容器级 root（含 popout 窗口；存在 sizer 时以其为块容器）。 */
+  /** 收集当前 Reading View 的容器级 root（v1.0 仅主编辑区窗口；存在 sizer 时以其为块容器）。 */
   private collectContainers(): HTMLElement[] {
     const out: HTMLElement[] = [];
     const docs = this.collectDocuments();
@@ -691,8 +801,12 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
   }
 
   /**
-   * 收集需要处理的 Document：主窗口 + 所有 popout 窗口。
-   * popout 拥有独立 document，只扫主 document 会让弹出窗口里的笔记完全不生效。
+   * 收集需要处理的 Document。
+   *
+   * v1.0 Known Limitation（KL-1）：仅支持主编辑区窗口（Main Workspace），popout 独立窗口暂不支持。
+   * 这里保留跨 document 的收集（便于后续接线），但运行态同步链路
+   * （syncRoot / clearResidual / hasDimmedContainer 等）只覆盖主 document，
+   * popout 内的 F2/F3/F4/F5 不保证生效 —— 不得据此宣称支持多窗口。
    */
   private collectDocuments(): Document[] {
     const docs: Document[] = [];
@@ -711,7 +825,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
         });
       }
     } catch {
-      // 拿不到 popout 文档时退化为单文档模式，不影响主窗口渲染。
+      // 无法枚举其它 document 时退化为单文档模式（v1.0 主窗路径即单文档，不影响主窗口渲染）。
     }
     return docs;
   }
@@ -913,9 +1027,11 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       this.clearResidual();
       this.syncRoot();
       this.updateStatus();
+      this.notifySettingsChanged();
       return;
     }
     await this.renderAll();
+    this.notifySettingsChanged();
   }
 
   private async cyclePreset(): Promise<void> {
@@ -927,6 +1043,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.enabled = this.hasActiveFeature();
     await this.saveSettings();
     await this.renderAll();
+
+    this.notifySettingsChanged();
 
     const pending = this.pendingLabels();
     if (pending) {
@@ -949,6 +1067,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       this.enabled = this.hasActiveFeature();
       await this.saveSettings();
       await this.renderAll();
+      this.notifySettingsChanged();
       return;
     }
     if (result.violations.length > 0) {
@@ -960,6 +1079,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.enabled = this.hasActiveFeature();
     await this.saveSettings();
     await this.renderAll();
+    this.notifySettingsChanged();
   }
 
   /**
@@ -1029,6 +1149,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.enabled = this.hasActiveFeature();
     await this.saveSettings();
     await this.renderAll();
+    this.notifySettingsChanged();
     new Notice('已进入精读模式：阅读视图 + F3 意群阶梯缩进 + F4 专注');
   }
 

@@ -14,6 +14,7 @@
 import { isExcluded } from '../lib/dom';
 import type { FocusSettings } from '../lib/types';
 
+
 const ATTR_BLOCK = 'data-rdx-block';
 const ATTR_DIM = 'data-rdx-dim';
 const ATTR_PROGRESSIVE = 'data-rdx-progressive';
@@ -82,6 +83,10 @@ interface FocusState {
   /** 应用前的 style 属性快照，null 表示原本没有该属性（还原时需整体移除空 style）。 */
   styleAttr: string | null;
   offs: Array<() => void>;
+  /** D7：分段渲染替换块集合后的延迟自检计时器，null 表示未排程。 */
+  settle: ReturnType<typeof setTimeout> | null;
+  /** D7：sizer 顶层子节点增删观察器。 */
+  observer: MutationObserver | null;
 }
 
 const registry = new WeakMap<HTMLElement, FocusState>();
@@ -312,6 +317,68 @@ function paint(state: FocusState, index: number): void {
   }
 }
 
+/**
+ * D7-M1：视口内是否仍有可见角色块（focus / peek）。
+ * CSS 只让 focus / peek 显形，二者全部离屏时整屏会 visibility:hidden。
+ */
+function hasVisibleRoleInViewport(state: FocusState): boolean {
+  const blocks = state.blocks;
+  if (blocks.length === 0) return true;
+
+  const doc = state.root.ownerDocument;
+  const view = doc ? doc.defaultView : null;
+  const innerHeight =
+    view && typeof view.innerHeight === 'number' && view.innerHeight > 0
+      ? view.innerHeight
+      : doc && doc.documentElement
+        ? doc.documentElement.clientHeight
+        : 0;
+  if (innerHeight <= 0) return true;
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const el = blocks[i];
+    const role = el.getAttribute(ATTR_BLOCK);
+    if (role !== ROLE_FOCUS && role !== ROLE_PEEK) continue;
+    if (typeof el.getBoundingClientRect !== 'function') return true;
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom > 0 && rect.top < innerHeight) return true;
+  }
+  return false;
+}
+
+/** D7：视口内无可见角色块时重建并重绘；先清差量缓存，否则复用节点上的属性无法回流。 */
+function ensureVisibleFocus(state: FocusState): void {
+  if (state.blocks.length === 0) return;
+  if (hasVisibleRoleInViewport(state)) return;
+  // D7-M2：setRole 走差量缓存，节点被复用而属性已剥离时缓存命中会跳过 setAttribute
+  state.roles.clear();
+  state.peeks.clear();
+  resyncBlocks(state);
+  paint(state, resolveInitialIndex(state));
+}
+
+/** D7：rAF 之后仍可能发生 section 回挂，用一次延迟补绘覆盖该窗口（非轮询）。 */
+const SETTLE_MS = 120;
+
+/** D7-S1：debounce，渲染流结束后统一补一次，而不是保留首个计时器。 */
+function scheduleSettle(state: FocusState): void {
+  const doc = state.root.ownerDocument;
+  const view = doc ? doc.defaultView : null;
+  const cancel = (handle: ReturnType<typeof setTimeout>): void => {
+    if (view && typeof view.clearTimeout === 'function') view.clearTimeout(handle as unknown as number);
+    else clearTimeout(handle);
+  };
+  if (state.settle !== null) cancel(state.settle);
+  const run = (): void => {
+    state.settle = null;
+    ensureVisibleFocus(state);
+  };
+  state.settle =
+    view && typeof view.setTimeout === 'function'
+      ? (view.setTimeout(run, SETTLE_MS) as unknown as ReturnType<typeof setTimeout>)
+      : setTimeout(run, SETTLE_MS);
+}
+
 /** 同一帧内的多次切换合并为一次绘制。 */
 function schedulePaint(state: FocusState, index: number): void {
   if (index < 0) return;
@@ -325,9 +392,11 @@ function schedulePaint(state: FocusState, index: number): void {
     // 派发到出帧之间 DOM 仍可能被卸载 / 回挂：重建后按最新集合重新定位，否则沿用排队索引
     if (resyncBlocks(state)) {
       paint(state, resolveInitialIndex(state));
+      scheduleSettle(state);
       return;
     }
     paint(state, target);
+    scheduleSettle(state);
   });
 }
 
@@ -351,6 +420,8 @@ function createState(root: HTMLElement, cfg: FocusSettings): FocusState {
     vars: [],
     styleAttr: typeof root.getAttribute === 'function' ? root.getAttribute('style') : null,
     offs: [],
+    settle: null,
+    observer: null,
   };
 
   registry.set(root, state);
@@ -380,6 +451,17 @@ function detach(state: FocusState): void {
     } catch {
       // 单个监听解绑失败不应阻断其余清理
     }
+  }
+  if (state.settle !== null) {
+    const doc = state.root.ownerDocument;
+    const view = doc ? doc.defaultView : null;
+    if (view && typeof view.clearTimeout === 'function') view.clearTimeout(state.settle as unknown as number);
+    else clearTimeout(state.settle);
+    state.settle = null;
+  }
+  if (state.observer) {
+    state.observer.disconnect();
+    state.observer = null;
   }
   cancelFrame(state);
 }
@@ -533,6 +615,24 @@ export function installFocusInteraction(
   const passive: AddEventListenerOptions = { passive: true };
   if (view) add(view, 'scroll', onScroll, passive);
   if (doc) add(doc, 'keydown', onKeyDown);
+
+  // D7-S4：已脱挂容器不再挂观察器
+  const ObserverCtor =
+    view && typeof (view as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver === 'function'
+      ? (view as unknown as { MutationObserver: typeof MutationObserver }).MutationObserver
+      : null;
+  if (ObserverCtor && root.isConnected) {
+    const observer = new ObserverCtor(() => {
+      const fallback = state.hover >= 0 ? state.hover : state.index;
+      schedulePaint(state, fallback >= 0 ? fallback : resolveInitialIndex(state));
+    });
+    observer.observe(root, { childList: true });
+    state.observer = observer;
+    offs.push(() => {
+      observer.disconnect();
+      if (state.observer === observer) state.observer = null;
+    });
+  }
 
   state.offs = offs;
   return () => detach(state);

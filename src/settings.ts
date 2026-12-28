@@ -6,7 +6,7 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
 import type { BionicMode, FeatureToggles, PluginSettings, PosClassToggles, PosScope, PresetName } from './lib/types';
 import { createDefaultSettings } from './lib/types';
-import { FEATURE_LABEL, applyFeatureToggle, describeViolations, lockReason, normalizeFeatures } from './lib/mutex';
+import { FEATURE_LABEL, applyFeatureToggle, describeViolations, lockedKeys, normalizeFeatures } from './lib/mutex';
 
 /**
  * 设置页与插件宿主之间的最小契约。
@@ -16,6 +16,13 @@ export interface RdSettingsHost {
   settings: PluginSettings;
   saveSettings(): Promise<void>;
   refresh(): void;
+  /**
+   * D10：可选的反向通知通道。
+   * 宿主的**非设置页入口**（命令面板、全开全关、切换预设、进入精读模式）改动配置后，
+   * 调用已注册的 listener，让已打开的设置页同步重建 —— 否则勾选框与真实配置脱节。
+   * 返回退订函数。宿主未实现时，设置页退化为「重新打开时才刷新」。
+   */
+  subscribeSettings?(listener: () => void): () => void;
 }
 
 /** §6.3：只允许 scan / decode / flow / custom。 */
@@ -115,6 +122,10 @@ export function applyPreset(settings: PluginSettings, preset: PresetName): void 
  */
 export class RdSettingsTab extends PluginSettingTab {
   private readonly host: RdSettingsHost;
+  /** D10：宿主反向通知的退订函数；display 重建前必先退订，hide 时释放，避免重复订阅与泄漏。 */
+  private unsubSettings: (() => void) | null = null;
+  /** D10：合并同一微任务内的多次通知，避免连续状态变更触发多次整页重建。 */
+  private reloadScheduled = false;
 
   constructor(app: App, host: RdSettingsHost) {
     // Obsidian 的 PluginSettingTab 只接受 Plugin 实例；宿主可能是任何实现了 RdSettingsHost 的对象，
@@ -128,6 +139,8 @@ export class RdSettingsTab extends PluginSettingTab {
     const s = this.host.settings;
 
     containerEl.empty();
+    // D10：每次重建都重新绑定宿主更新（内部先退订旧订阅，幂等）。
+    this.bindHostUpdates();
     new Setting(containerEl).setName('英语阅读增强').setHeading();
     containerEl
       .createEl('p')
@@ -154,6 +167,15 @@ export class RdSettingsTab extends PluginSettingTab {
 
     // ---- 功能开关（互斥项置灰并附原因，随状态实时刷新）----
     new Setting(containerEl).setName('功能开关').setHeading();
+    // §6.2 锁定集合：一次算出当前状态下所有被互斥占用的开关，逐项判定不再重复求值。
+    const lockList = lockedKeys(s.features, s.bionic.mode);
+    const lockedKeySet = new Set<keyof FeatureToggles>();
+    const lockedReasonMap = new Map<keyof FeatureToggles, string>();
+    for (let i = 0; i < lockList.length; i += 1) {
+      const item = lockList[i];
+      lockedKeySet.add(item.key);
+      if (!lockedReasonMap.has(item.key)) lockedReasonMap.set(item.key, item.reason);
+    }
     for (let i = 0; i < FEATURE_ROWS.length; i += 1) {
       const row = FEATURE_ROWS[i];
       // F3 是「按笔记的会话级开关」，不进 data.json，因此这里不给持久化勾选框，
@@ -163,7 +185,7 @@ export class RdSettingsTab extends PluginSettingTab {
         continue;
       }
       // 锁定原因来自规则表：锚点（F2 / F5-color）生效时，被占用项一律禁用并显示具体原因。
-      const locked = lockReason(s.features, s.bionic.mode, row.key);
+      const locked = lockedKeySet.has(row.key) ? lockedReasonMap.get(row.key) ?? '' : null;
       const disabled = !row.available || locked !== null;
       new Setting(containerEl)
         .setName(row.name)
@@ -172,6 +194,12 @@ export class RdSettingsTab extends PluginSettingTab {
           tg.setValue(s.features[row.key]);
           tg.setDisabled(disabled);
           tg.onChange((value) => {
+            // 守卫：命中锁定集合即回填 UI 并放弃本次改动，避免禁用态被旁路触发。
+            if (lockedKeySet.has(row.key)) {
+              tg.setValue(s.features[row.key]);
+              if (value) new Notice(`${FEATURE_LABEL[row.key]}不可开启：${lockedReasonMap.get(row.key) ?? ''}`);
+              return;
+            }
             void this.onFeatureChange(row.key, value);
           });
         });
@@ -490,7 +518,7 @@ export class RdSettingsTab extends PluginSettingTab {
         );
       }
     }
-    await this.commit(false);
+    await this.commit(patch.mode !== undefined);
   }
 
   private async onChunkChange(patch: Partial<PluginSettings['chunk']>): Promise<void> {
@@ -527,6 +555,37 @@ export class RdSettingsTab extends PluginSettingTab {
    * 已勾选但当前版本未实现的效果，用于提示而非静默失效。
    * F1 已在 P1 落地，此列表当前为空，保留结构供后续阶段扩展。
    */
+  /**
+   * D10：订阅宿主的外部状态变更。
+   * 回调只做「整页重建」——display() 内的 setValue 不会触发 onChange，
+   * 因此不会与设置页自身的 commit 形成回环；外部入口也不走 commit，双向无循环。
+   */
+  private bindHostUpdates(): void {
+    if (this.unsubSettings !== null) {
+      this.unsubSettings();
+      this.unsubSettings = null;
+    }
+    const subscribe = this.host.subscribeSettings;
+    if (typeof subscribe !== 'function') return;
+    this.unsubSettings = subscribe.call(this.host, () => {
+      if (this.reloadScheduled) return;
+      this.reloadScheduled = true;
+      void Promise.resolve().then(() => {
+        this.reloadScheduled = false;
+        // 设置页已关闭时 display 仍会重建到游离容器，故仅在容器仍挂在文档上时重建。
+        if (this.containerEl && this.containerEl.isConnected !== false) this.display();
+      });
+    });
+  }
+
+  /** D10：设置页关闭时释放订阅，避免宿主持有已销毁的 tab。 */
+  hide(): void {
+    if (this.unsubSettings !== null) {
+      this.unsubSettings();
+      this.unsubSettings = null;
+    }
+  }
+
   private pendingLabels(): string {
     return '';
   }
