@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: a35bb41cb37cf0a3d112108e63866682_473c311203f711f2b7a2525400f8a581
+    ReservedCode1: 6t3lddmbFxvlGvrfFMJeEIM3yXKnQwYA7blv3H9TFxwtm3yGRKbMeMla+o56PwG8kvHuU7WBgIBh8eeKEXVQ0Aan+J5oO5FVMj07rSlJOTficDCTNHMaEfOLLTuhITd+GgM9n3PMpZl5LfFYCjlAo4kRHizK15LNi+OGmNSGvG/MbD8E3TrKzZnwJ/M=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: a35bb41cb37cf0a3d112108e63866682_473c311203f711f2b7a2525400f8a581
+    ReservedCode2: 6t3lddmbFxvlGvrfFMJeEIM3yXKnQwYA7blv3H9TFxwtm3yGRKbMeMla+o56PwG8kvHuU7WBgIBh8eeKEXVQ0Aan+J5oO5FVMj07rSlJOTficDCTNHMaEfOLLTuhITd+GgM9n3PMpZl5LfFYCjlAo4kRHizK15LNi+OGmNSGvG/MbD8E3TrKzZnwJ/M=
+---
+
 # english_reading 测试体系加固实施报告
 
 - 日期：2026-12-30
@@ -300,4 +311,5 @@ DEVIATION | id=F3-SNAP-OVERFLOW | scope=f3-snap | state=still-broken | observed=
 - 故障注入隔离环境：`<会话 temp>/inject/`（`manifest-*.json`、`deviations-*.json`、`cases/*.mjs`）
 - 注入执行脚本：`<会话 temp>/run-inject.sh`、`setup-inject.sh`
 
+*（内容由AI生成，仅供参考）*
 *（内容由AI生成，仅供参考）*
