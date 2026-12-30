@@ -23,3 +23,7 @@ npm-debug.log*
 # 测试用 bundle（由 node test/build-bundles.mjs 从 src/ 现场构建）
 test/cases/*.bundle.mjs
 test/cases/dom.bundle.mjs
+
+# Python 字节码
+tools/vstf-service/__pycache__/
+__pycache__/
