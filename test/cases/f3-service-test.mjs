@@ -36,6 +36,9 @@ const { applyChunkAsync } = await import('./chunk.bundle.mjs');
 const CH = { minWordsPerChunk: 2, maxWordsPerChunk: 6 };
 const CH_SMALL = { minWordsPerChunk: 2, maxWordsPerChunk: 3 };
 
+// 原始 fetch（Node 原生），供「真实服务」段复原用（installFetch 会覆盖 globalThis.fetch）。
+const REAL_FETCH = globalThis.fetch;
+
 const rows = [];
 const check = (section, name, pass, detail = '') => rows.push({ section, name, pass: !!pass, detail });
 
@@ -110,6 +113,22 @@ const providerWithCandidates = (offsets) => {
     if (entry.url.endsWith(VSTF_CANDIDATES_PATH)) {
       return ok({
         candidates: offsets.map((offset) => ({ offset, level: 0, dep: 'prep', token: 'x' })),
+        sentenceCount: 1,
+      });
+    }
+    return bad(404);
+  });
+  resetVstfServiceHealth();
+  return new HttpBreakProvider('http://127.0.0.1:8765', 400);
+};
+
+/** 候选可自定义 dep 的 provider 桩：用于验证 spaCy 的 dep 是否真正参与层级推导。 */
+const providerWithDeps = (cands) => {
+  installFetch((entry) => {
+    if (entry.method === 'GET') return entry.url.endsWith(VSTF_HEALTH_PATH) ? ok({ status: 'ok' }) : bad(404);
+    if (entry.url.endsWith(VSTF_CANDIDATES_PATH)) {
+      return ok({
+        candidates: cands.map((c) => ({ offset: c.offset, level: c.level || 0, dep: c.dep, token: 'x' })),
         sentenceCount: 1,
       });
     }
@@ -215,6 +234,23 @@ const syncOk = async (provider, text, settings = CH) => {
   check('3) 层级一致性', '并列连词不入栈（and 起首行 level 与首行相同）',
     b2.length === 1 && b2[0].marker === 'coordinator' && b2[0].level === 0,
     b2.length ? `${b2[0].marker}:${b2[0].level}` : 'no-break');
+
+  // 3.4 dep 真正参与层级：行首分词（文本判定未命中连词/关系词表）在 spaCy 给出 acl 时必须抬级，
+  //     缺 dep 时则不抬级 —— 这是「层级由 spaCy 决定、而非行首词查表」的核心断言。
+  const t3 = 'The palace stood on an eminence, raised about thirty paces above the surface of the lake.';
+  const oRaised = offsetOf(t3, 'raised');
+  const pDeps = providerWithDeps([{ offset: oRaised, dep: 'acl' }]);
+  const { breaks: b3 } = await syncOk(pDeps, t3);
+  const raisedBreak = b3.find((b) => b.offset === oRaised);
+  const pNoDep = providerWithCandidates([oRaised]);
+  const { breaks: b3n } = await syncOk(pNoDep, t3);
+  const raisedNoDep = b3n.find((b) => b.offset === oRaised);
+  check('3) 层级一致性', 'dep=acl 的行首分词抬一级（marker=nest）',
+    !!raisedBreak && raisedBreak.marker === 'nest' && raisedBreak.level === 1,
+    raisedBreak ? `${raisedBreak.marker}:${raisedBreak.level}` : 'no-break');
+  check('3) 层级一致性', '无 dep 时同一位置不抬级（回退文本判定）',
+    !!raisedNoDep && raisedNoDep.level === 0,
+    raisedNoDep ? `${raisedNoDep.marker}:${raisedNoDep.level}` : 'no-break');
 }
 
 /* ------------------------------ 4) 降级路径 ------------------------------ */
@@ -296,12 +332,79 @@ const syncOk = async (provider, text, settings = CH) => {
     `post=${countOf(VSTF_CANDIDATES_PATH, 'POST')};planA=${planA.engine}`);
 }
 
-/* -------------------- 6) 真实服务联通（服务未启动则跳过） -------------------- */
+/* ------------------ 6) 硬断点 / 原子名词块 / 主干锚点（v0.3） ------------------ */
+{
+  // 桩：候选可带 hard / root，服务端还可返回 atoms。
+  const providerFull = (cands, atoms = []) => {
+    installFetch((entry) => {
+      if (entry.method === 'GET') return entry.url.endsWith(VSTF_HEALTH_PATH) ? ok({ status: 'ok' }) : bad(404);
+      if (entry.url.endsWith(VSTF_CANDIDATES_PATH)) {
+        return ok({
+          candidates: cands.map((c) => ({
+            offset: c.offset, level: c.level || 0, dep: c.dep, token: 'x',
+            hard: !!c.hard, root: !!c.root,
+          })),
+          sentenceCount: 1,
+          atoms,
+        });
+      }
+      return bad(404);
+    });
+    resetVstfServiceHealth();
+    return new HttpBreakProvider('http://127.0.0.1:8765', 400);
+  };
+
+  // 6.1 分号硬断点：`of hope; who expect` 必须分成两行（分号相当于半个句号）
+  const t1 = 'They pursued the phantoms of hope; who could expect that the season would return again to the valley.';
+  const oWho = offsetOf(t1, 'who');
+  const p1 = providerFull([
+    { offset: offsetOf(t1, 'that'), dep: 'ccomp' }, // 干扰候选：窗口会优先吸它
+    { offset: oWho, dep: 'punct', hard: true },
+  ]);
+  const { breaks: b1, err: e1 } = await syncOk(p1, t1);
+  check('6) 硬断点与原子块', '分号后的关系代词被硬断行（不被词数窗口吞掉）',
+    !e1 && b1.some((b) => b.offset === oWho), e1 ? String(e1) : b1.map((b) => b.offset).join(','));
+
+  // 6.2 破折号（不带空格）硬断点：`course—whose` 之间必须能断
+  const t2 = 'The father of waters begins his course—whose bounty pours down the streams of plenty for the valley.';
+  const oWhose = offsetOf(t2, 'whose');
+  const p2 = providerFull([{ offset: oWhose, dep: 'punct', hard: true }]);
+  const { breaks: b2 } = await syncOk(p2, t2);
+  check('6) 硬断点与原子块', '无空格破折号后可硬断行（course—whose）',
+    b2.some((b) => b.offset === oWhose), b2.map((b) => b.offset).join(','));
+
+  // 6.3 原子名词块：`Prince of Abyssinia` 内部不许断
+  const t3 = 'He attended to the history of Rasselas, Prince of Abyssinia and to the annals of the kingdom.';
+  const oOf = t3.indexOf('of Abyssinia');
+  const oPrince = offsetOf(t3, 'Prince');
+  const p3 = providerFull(
+    [{ offset: oOf, dep: 'prep' }, { offset: oPrince, dep: 'punct' }],
+    [{ start: oPrince, end: oOf + 'of Abyssinia'.length }]
+  );
+  const { breaks: b3 } = await syncOk(p3, t3);
+  check('6) 硬断点与原子块', '原子名词块内部不断行（Prince of Abyssinia 保持完整）',
+    !b3.some((b) => b.offset === oOf), b3.map((b) => b.offset).join(','));
+  check('6) 硬断点与原子块', '原子名词块起点仍可断行',
+    b3.some((b) => b.offset === oPrince), b3.map((b) => b.offset).join(','));
+
+  // 6.4 主干锚点：root 候选把层级拉回 0（长句主干跳出来）
+  const t4 = 'Ye who listen to the whispers of fancy, and pursue the phantoms of hope; who expect that age will perform, attend to the history of the kingdom.';
+  const oAttend = offsetOf(t4, 'attend');
+  const p4 = providerFull([{ offset: oAttend, dep: 'root', root: true, hard: true }]);
+  const { breaks: b4 } = await syncOk(p4, t4);
+  const trunk = b4.find((b) => b.offset === oAttend);
+  check('6) 硬断点与原子块', '主干锚点层级回到 0（marker=trunk）',
+    !!trunk && trunk.marker === 'trunk' && trunk.level === 0,
+    trunk ? `${trunk.marker}:${trunk.level}` : 'no-break');
+}
+
+/* -------------------- 7) 真实服务联通（服务未启动则跳过） -------------------- */
 {
   // 本段直接打真实 http://127.0.0.1:8765，验证「桩以外的真实链路」。
   // 服务未启动时只打印 INFO，不产生 PASS/FAIL，保证回归在无服务环境下仍然稳定可重复。
-  const savedFetch = globalThis.fetch;
-  globalThis.fetch = savedFetch; // 真实 fetch 由 Node 提供
+  // 修复：原实现是自赋值（取当前 fetch 再赋回去），前面的 installFetch 桩从未被撤掉，
+  // 本段一直在打桩，真实链路其实从未被验证过。改为从文件头保存的原始 fetch 复原。
+  globalThis.fetch = REAL_FETCH;
   resetVstfServiceHealth();
   const real = new HttpBreakProvider('http://127.0.0.1:8765', 1500);
   const ready = await real.probe(true);
@@ -309,12 +412,60 @@ const syncOk = async (provider, text, settings = CH) => {
     console.log('[INFO] 本地 spaCy 服务未启动，跳过真实链路检查');
   } else {
     const { breaks, err } = await syncOk(real, NEST_TEXT);
-    check('6) 真实服务', '真实 /candidates 驱动出断点', !err && breaks.length > 0,
+    check('7) 真实服务', '真实 /candidates 驱动出断点', !err && breaks.length > 0,
       err ? String(err) : `breaks=${breaks.map((b) => b.offset + ':' + b.level).join(',')}`);
     const plan = planVstfLines(NEST_TEXT, CH_SMALL, (breaks || []).map((b) => ({ offset: b.offset })));
-    check('6) 真实服务', '真实候选可复现同一规划（engine=service）',
+    check('7) 真实服务', '真实候选可复现同一规划（engine=service）',
       plan.engine === 'service' && plan.lines.length === plan.breaks.length + 1,
       `engine=${plan.engine},lines=${plan.lines.length},breaks=${plan.breaks.length}`);
+
+    // v0.4：谓词锚点兜底 + 助动词不被劈开 + 原子块与硬断点让位关系
+    const fetchCand = async (text) => {
+      const res = await REAL_FETCH('http://127.0.0.1:8765/candidates', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      return res.json();
+    };
+
+    // 7.1 助动词 dep=aux 也要产出断点锚点（否则长宾语从句只能整行硬撑）
+    const tAux = 'Many of the columns had unsuspected cavities, in which a long race of monarchs had deposited their treasures.';
+    const dAux = await fetchCand(tAux);
+    const oHad = tAux.indexOf('had deposited');
+    const hasHadAnchor = (dAux.candidates || []).some((c) => c.offset === oHad);
+    check('7) 真实服务', '助动词起点也产出断点锚点（dep=aux 不被白名单吞掉）',
+      hasHadAnchor, (dAux.candidates || []).map((c) => c.offset).join(','));
+
+    const planAux = planVstfLines(tAux, CH_SMALL, dAux.candidates, dAux.atoms);
+    const lineAux = planAux.lines.map((ln) => tAux.slice(ln.from, ln.to).trim()).filter(Boolean);
+    const longestAux = Math.max(...lineAux.map((b) => b.split(/\s+/).length));
+    check('7) 真实服务', '长关系从句不再出现 10 词以上横屏长行',
+      longestAux <= 7, `longest=${longestAux} | ${lineAux.join(' / ')}`);
+
+    // 7.2 助动词不得落在行尾（行尾裸功能词）
+    const tAuxEnd = 'Ye who listen with credulity to the whispers of fancy, and pursue with eagerness the phantoms of hope; who expect that age will perform the promises of youth.';
+    const dAuxEnd = await fetchCand(tAuxEnd);
+    const planAuxEnd = planVstfLines(tAuxEnd, CH_SMALL, dAuxEnd.candidates, dAuxEnd.atoms);
+    const AUX_WORDS = new Set(['will', 'would', 'should', 'shall', 'can', 'could', 'may', 'might', 'must', 'had', 'has', 'have', 'was', 'were', 'be', 'been', 'do', 'does', 'did', 'to']);
+    const linesAuxEnd = planAuxEnd.lines
+      .map((ln) => tAuxEnd.slice(ln.from, ln.to).replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const bareTail = linesAuxEnd.filter((b) => {
+      const last = b.split(' ').pop().toLowerCase().replace(/[^a-z']/g, '');
+      return AUX_WORDS.has(last);
+    });
+    check('7) 真实服务', '行尾不出现裸助动词（断点左移到助动词链起点）',
+      bareTail.length === 0, bareTail.join(' / '));
+
+    // 7.3 硬断点与原子块共存：分号断行落地，原子名词块内部被破坏数 0
+    const tAtom = 'Rasselas was the fourth son of the mighty Emperor of Abyssinia, in whose dominions the father of waters begins his course.';
+    const dAtom = await fetchCand(tAtom);
+    const planAtom = planVstfLines(tAtom, CH_SMALL, dAtom.candidates, dAtom.atoms);
+    const atomsAtom = (dAtom.atoms || []).map((a) => ({ start: a.start, end: a.end }));
+    const brokeAtom = planAtom.breaks.some((b) => atomsAtom.some((a) => b.offset > a.start && b.offset < a.end));
+    check('7) 真实服务', '原子名词块内部零破坏（the father of waters 等）', !brokeAtom,
+      atomsAtom.map((a) => tAtom.slice(a.start, a.end)).join(' | '));
   }
 }
 

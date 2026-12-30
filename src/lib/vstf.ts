@@ -195,9 +195,71 @@ const NO_LINE_END_WORDS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /** 断点前的词是否禁止留在行尾。 */
+/**
+ * spaCy 依存标签 → 断点标记的分档映射（服务引擎专用）。
+ * 分档与规则引擎的 boundaryPenalty 对齐：nest 最优、coordinator 次之、prep 再次、plain 兜底。
+ * 这样服务的 dep 才真正参与「阶段二吸附」的评分，否则候选一律按 plain 处理、语法信号全丢。
+ */
+const DEP_NEST: ReadonlySet<string> = new Set<string>([
+  'advcl', 'acl', 'relcl', 'ccomp', 'xcomp', 'csubj', 'csubjpass', 'mark', 'dep',
+]);
+const DEP_COORD: ReadonlySet<string> = new Set<string>(['cc', 'conj', 'preconj']);
+const DEP_PREP: ReadonlySet<string> = new Set<string>(['prep', 'agent']);
+/** 服务端主动给出的句读边界候选（, ; : — 之后），按 punct 计分而非 plain。 */
+const DEP_PUNCT: ReadonlySet<string> = new Set<string>(['punct']);
+/** 服务端标记的主句核心谓词锚点：层级回到主干（0）。 */
+const DEP_TRUNK: ReadonlySet<string> = new Set<string>(['root']);
+
+/** 把 spaCy 的 dep 归一化为断点标记；`acl:relcl` 这类子类型取主类。 */
+export function depToMarker(dep?: string): BreakMarker {
+  const raw = (dep || '').toLowerCase();
+  const base = raw.split(':')[0];
+  if (DEP_TRUNK.has(base)) return 'trunk';
+  if (DEP_PUNCT.has(base)) return 'punct';
+  if (DEP_NEST.has(base)) return 'nest';
+  if (DEP_COORD.has(base)) return 'coordinator';
+  if (DEP_PREP.has(base)) return 'prep';
+  return 'plain';
+}
+
 function isBadLineEnd(word: string): boolean {
   const key = normalizeWord(word);
   return !!key && NO_LINE_END_WORDS.has(key);
+}
+
+/**
+ * 不可从内部拆开的多词功能词短语（从属/比较/关联标记）。
+ * 行尾词表只能拦住「介词吊在行尾」，拦不住「was built as / if Suspicion...」这类
+ * 把 as if 从中间劈开的断点 —— 断点前一词是实词，行尾检查放行。
+ * 这里按短语闭包直接否决该位置作为候选，规则与服务两引擎共享同一口径。
+ */
+const FIXED_PHRASES: readonly (readonly string[])[] = [
+  ['as', 'if'], ['as', 'though'], ['as', 'long', 'as'], ['as', 'soon', 'as'],
+  ['as', 'well', 'as'], ['as', 'far', 'as'],
+  ['even', 'if'], ['even', 'though'], ['so', 'that'], ['such', 'that'],
+  ['in', 'order', 'to'], ['rather', 'than'], ['no', 'longer'],
+  ['not', 'only'], ['at', 'least'], ['in', 'front', 'of'],
+  ['according', 'to'], ['because', 'of'], ['instead', 'of'], ['in', 'spite', 'of'],
+];
+
+/** 断点在 k 处是否落在某个固定功能词短语内部（内部断开会破坏语法标记的完整性）。 */
+function isInsideFixedPhrase(words: WordToken[], start: number, k: number, end: number): boolean {
+  for (const phrase of FIXED_PHRASES) {
+    for (let off = 1; off < phrase.length; off += 1) {
+      const s = k - off;
+      if (s < start) continue;
+      if (s + phrase.length > end) continue;
+      let hit = true;
+      for (let j = 0; j < phrase.length; j += 1) {
+        if (normalizeWord(words[s + j].text) !== phrase[j]) {
+          hit = false;
+          break;
+        }
+      }
+      if (hit) return true;
+    }
+  }
+  return false;
 }
 const WHITESPACE_RE = /\s/;
 /** 句末判定：. ! ? 后允许跟一个收尾引号 / 右括号。 */
@@ -228,9 +290,17 @@ export interface ChunkPlan {
  *   - 'coordinator' → 并列连词起首，层级同前且不入栈；
  *   - 'punct'       → 标点后断行，沿用当前 depth；
  *   - 'sentence'    → 句间断点（前一句句末标点之后），depth 重置为 0；
- *   - 'plain'       → 普通实词起首，仅作为「超长无候选句」的强制兜底断点出现。
+ *   - 'plain'       → 普通实词起首，仅作为「超长无候选句」的强制兜底断点出现；
+ *   - 'trunk'       → 主句核心谓词起首（服务端 root 锚点），depth 重置为 0。
  */
-export type BreakMarker = 'nest' | 'prep' | 'coordinator' | 'punct' | 'sentence' | 'plain';
+export type BreakMarker =
+  | 'nest'
+  | 'prep'
+  | 'coordinator'
+  | 'punct'
+  | 'sentence'
+  | 'plain'
+  | 'trunk';
 
 /** 一个断点及其推导出的层级。 */
 export interface VstfBreak {
@@ -280,6 +350,20 @@ export interface ServiceCandidate {
   level?: number;
   dep?: string;
   token?: string;
+  /** 硬断点（分号 / 冒号 / 破折号之后、逗号后关系代词、句读后主干谓语）：不得被词数窗口合并掉。 */
+  hard?: boolean;
+  /** 主干锚点：该位置是主句核心谓词，层级拉回 0。 */
+  root?: boolean;
+}
+
+/**
+ * 服务端给出的「原子名词块」区间（段内字符 offset，半开区间 [start, end)）。
+ * 块内禁止断行：`Prince of Abyssinia` / `the promises of youth` 这类
+ * 「名词 + of + 名词」是完整名词短语，从内部断开会把同位语头衔劈成两半。
+ */
+export interface ServiceAtom {
+  start: number;
+  end: number;
 }
 
 /* ------------------------------ 规划层（纯文本） ------------------------------ */
@@ -320,6 +404,13 @@ function isLegalBoundary(text: string, prev: WordToken, next: WordToken): boolea
   return false;
 }
 
+/** 阶段一产物：候选下标 + 吸附标记 + 是否硬断点。 */
+interface SentenceCandidate {
+  index: number;
+  marker: BreakMarker;
+  hard: boolean;
+}
+
 /** 把 min/max 规整为可用区间（配置越界时自我修复，保证 2 ≤ min ≤ max）。 */
 function normalizeLimits(settings: ChunkSettings): { min: number; max: number } {
   const rawMin = Math.round(Number(settings?.minWordsPerChunk));
@@ -344,7 +435,35 @@ function isAfterPunct(text: string, offset: number): boolean {
 }
 
 /**
- * 阶段一：枚举句内语法边界候选点。
+/** 硬断点允许夹在词间的标点：分号 / 冒号 / 破折号 / 逗号（逗号只由服务端在
+ * 「逗号 + 关系代词」「逗号 + 主干谓词」时标 hard）。破折号常常**不带空格**
+ * （`his course—whose bounty`），因此硬断点不能走 isLegalBoundary 的
+ * 「两词间必须有空白」约束。
+ */
+const HARD_GAP_RE = /[;:—–,]/;
+
+/**
+ * 硬断点位置是否可断：两词之间必须只隔着硬标点 / 空白 / 逗号，不得夹带字母数字。
+ * 例：`hope; who`（gap='; '）、`course—whose`（gap='—'）、`morrow, attend`（gap=', '）。
+ */
+function isHardBoundary(text: string, prev: WordToken, next: WordToken): boolean {
+  const gap = text.slice(prev.to, next.from);
+  if (!HARD_GAP_RE.test(gap)) return false;
+  return !/[\p{L}\p{N}]/u.test(gap);
+}
+
+/** offset 是否严格落在某个原子名词块内部（落在块首是合法断点）。 */
+function isInsideAtom(atoms: readonly ServiceAtom[] | null | undefined, offset: number): boolean {
+  if (!atoms || atoms.length === 0) return false;
+  for (let i = 0; i < atoms.length; i += 1) {
+    const atom = atoms[i];
+    if (!atom) continue;
+    if (atom.start < offset && offset < atom.end) return true;
+  }
+  return false;
+}
+
+/** 阶段一：枚举句内语法边界候选点。
  * 候选 = 该下标处起新行合法（isLegalBoundary）且行首词是语法标记，或断点紧跟标点：
  *   - 介词之前（in / on / at / with / of / to / about / through / during / despite …）；
  *   - 从属连词之前（because / although / while / if / unless / since / as …）；
@@ -364,6 +483,8 @@ export function enumerateGrammarCandidates(
     // v0.2 短语闭包（评审 4.1）：of 仍可作候选（`of youth` 独立成行是合法的），
     // 仅当它左侧片段不足 OF_MIN_LEFT 词时剔除 —— `A of B` 这类短结构不再被拆开。
     if (normalizeWord(words[k].text) === 'of' && k - start < OF_MIN_LEFT) continue;
+    // 固定功能词短语不得从内部拆开（as if / so that / rather than ...），两引擎同口径
+    if (isInsideFixedPhrase(words, start, k, end)) continue;
     const kind = classifyLineStarter(words[k].text);
     const punctAfter = isAfterPunct(text, words[k].from);
     let marker: BreakMarker | null = null;
@@ -392,7 +513,9 @@ function planSentenceBreaks(
   end: number,
   min: number,
   max: number,
-  allowed: ReadonlySet<number> | null = null
+  allowed: ReadonlyMap<number, BreakMarker> | null = null,
+  hardOffsets: ReadonlySet<number> | null = null,
+  atoms: readonly ServiceAtom[] | null = null
 ): number[] {
   const total = end - start;
   if (total <= max) return [];
@@ -401,18 +524,64 @@ function planSentenceBreaks(
   //   allowed === null  → 规则引擎，由本模块正则枚举语法边界（enumerateGrammarCandidates）；
   //   allowed 为集合   → 服务引擎，阶段一由 spaCy 给出候选 offset，这里只做「属于候选 + 词边界合法」的落地校验。
   // 两种来源进入**同一套阶段二吸附**（吸附 / 合并 / 片段完整性 / 兜底完全复用），保证两引擎断行口径一致。
-  let candidates: { index: number; marker: BreakMarker }[];
+  let candidates: SentenceCandidate[];
+  // 放宽候选：只放宽「行尾裸功能词」这一条（降级为 plain），供超长尾巴补断使用。
+  // 关键：补断位置**仍然必须是服务端给出的候选 offset**，绝不按字符长度自己发明断点。
+  let lenientCandidates: SentenceCandidate[] = [];
   if (allowed === null) {
-    candidates = enumerateGrammarCandidates(text, words, start, end);
+    candidates = enumerateGrammarCandidates(text, words, start, end).map((c) => ({
+      index: c.index,
+      marker: c.marker,
+      hard: false,
+    }));
   } else {
-    candidates = [];
-    for (let k = start + 1; k < end; k += 1) {
-      if (!allowed.has(words[k].from)) continue;
-      if (!isLegalBoundary(text, words[k - 1], words[k])) continue;
-      // 短语闭包与服务引擎共享：of 左侧不足 OF_MIN_LEFT 词时不作为候选
-      if (normalizeWord(words[k].text) === 'of' && k - start < OF_MIN_LEFT) continue;
-      candidates.push({ index: k, marker: 'plain' });
-    }
+    // 行尾裸功能词防护：规则引擎在 enumerateGrammarCandidates 里做，服务引擎此前漏了，
+    // 直接后果是「could open or / shut them」「valley, wide and / fruitful」这类断裂。
+    // 口径与规则分支一致：紧跟标点 → 降级 punct 保留；否则**先丢弃**。
+    // 但丢弃必须可回退：若严格口径下本句候选归零，会掉进下面的 c2 强制断行，
+    // 产出「不在 spaCy 候选集里的硬切断点」，违背服务引擎「断点必须由语法授权」的前提。
+    // 因此候选归零时用放宽口径重收集一次（裸功能词行尾降级 plain，靠 penalty 劣后），
+    // 宁可让评分自己把劣位排到最后，也不越权硬切。
+    const collect = (lenient: boolean): SentenceCandidate[] => {
+      const out: SentenceCandidate[] = [];
+      for (let k = start + 1; k < end; k += 1) {
+        const hint = allowed.get(words[k].from);
+        if (!hint) continue;
+        const hard = !!hardOffsets && hardOffsets.has(words[k].from);
+        // 硬断点允许「无空格的破折号 / 分号」边界；普通候选仍走空白 + 标点约束
+        if (hard ? !isHardBoundary(text, words[k - 1], words[k]) : !isLegalBoundary(text, words[k - 1], words[k])) {
+          continue;
+        }
+        // 原子名词块保护（仅服务引擎有该信息）：块内不得断行，
+        // 否则 `Prince of Abyssinia` 会被切成 `... Prince` / `of Abyssinia.`
+        if (!hard && isInsideAtom(atoms, words[k].from)) continue;
+        // 短语闭包与服务引擎共享：of 左侧不足 OF_MIN_LEFT 词时不作为候选
+        if (normalizeWord(words[k].text) === 'of' && k - start < OF_MIN_LEFT) continue;
+        // 固定功能词短语不得从内部拆开（as if / so that / rather than ...），两引擎同口径
+        if (isInsideFixedPhrase(words, start, k, end)) continue;
+        let marker: BreakMarker = hint;
+        // 注意：不能因为 marker === 'plain' 就跳过行尾裸功能词检查。
+        // dep='chunk'（名词块起点）/ 服务端 plain 锚点都会归到 plain，若一并豁免，
+        // 实测会出现 `To every room there was / an open and secret passage` 这类行尾落在 was/had 的断行。
+        // 丢弃后仍可被 collect(true) 以 plain 收回，不会导致候选归零。
+        if (!hard && marker !== 'punct' && isBadLineEnd(words[k - 1].text)) {
+          if (isAfterPunct(text, words[k].from)) {
+            marker = 'punct';
+          } else if (lenient) {
+            marker = 'plain';
+          } else {
+            continue;
+          }
+        }
+        out.push({ index: k, marker, hard });
+      }
+      return out;
+    };
+    candidates = collect(false);
+    lenientCandidates = collect(true).filter(
+      (c) => !candidates.some((strict) => strict.index === c.index)
+    );
+    if (candidates.length === 0) candidates = collect(true);
   }
 
   // c) 句内无语法候选：短句整句一行（不硬切）；长句继续走窗口，由 plain 兜底按 max 断行，
@@ -421,7 +590,10 @@ function planSentenceBreaks(
 
   // c2) 候选全部不可用（offset 不在词边界 / 不足 min）：保底强制断一次（贴 max 处），
   //     遵循「宁可少断」——只断 1 次让长句成 2 行，不做无差别 plain 铺开（行首实词会误导读者的意群感）。
-  if (candidates.length === 0) {
+  //     例外（服务引擎）：只断一次会把 19 词的尾巴整块留下（实测 `and as those on whom the iron gate
+  //     had once closed were never suffered` 14 词一行），因此服务引擎跳过 c2 的一次性兜底，
+  //     改由下方 claimSegment 的「超长尾巴 plain 兜底」迭代推进，直到每段都不超 max。
+  if (candidates.length === 0 && allowed === null) {
     let forced = -1;
     let bestGap = Number.POSITIVE_INFINITY;
     for (let k = start + min; k < end; k += 1) {
@@ -435,6 +607,22 @@ function planSentenceBreaks(
     return forced > start ? [forced] : [];
   }
 
+  // 硬断点（v0.3）：分号 / 冒号 / 破折号之后、逗号后关系代词、句读后的主句谓词，
+  // 由服务端标记 hard —— 这些位置必须另起一行，**不参与窗口凑行**。
+  // 架构师诊断的核心问题（`of hope; who expect` / `by the morrow, attend`）
+  // 就是硬边界被「按词数贴近窗口右界」的评分吞掉、并与后文合并成一行。
+  // 仍保留 min 词下限：宁可放弃一个硬断点，也不产出 1 词碎片行。
+  const hardIdx: number[] = [];
+  if (hardOffsets && hardOffsets.size > 0) {
+    for (let c = 0; c < candidates.length; c += 1) {
+      const idx = candidates[c].index;
+      if (!candidates[c].hard) continue;
+      if (idx - start < min || end - idx < min) continue;
+      hardIdx.push(idx);
+    }
+    hardIdx.sort((a, b) => a - b);
+  }
+
   // 吸附（v0.2）：由「按理论断点逐个取最近候选」改为**有界窗口贪心**。
   // 从上一断点 cursor 起，优先在硬窗口 [cursor+min, cursor+max] 内选评分最优候选；
   // 硬窗口内无候选时才放宽右界到 end-min（松弛通道），故 max 成为硬约束，超长行只可能出现在松弛路径。
@@ -443,11 +631,17 @@ function planSentenceBreaks(
   const penalties: number[] = candidates.map((c) =>
     boundaryPenalty(c.marker, isAfterPunct(text, words[c.index].from))
   );
-  let cursor = start;
-  while (end - cursor > max) {
+
+  /**
+   * 在一个片段 [from, to) 内做有界窗口贪心：与 v0.2 完全一致，只是把「句末 end」
+   * 换成「片段右界 to」—— 硬断点把长句切成若干段，每段独立凑行。
+   */
+  const claimSegment = (from: number, to: number): void => {
+  let cursor = from;
+  while (to - cursor > max) {
     const lo = cursor + min;
     const target = cursor + max;
-    const hiHard = Math.min(target, end - min);
+    const hiHard = Math.min(target, to - min);
     let pick = -1;
     let best = Number.POSITIVE_INFINITY;
     for (let c = 0; c < candidates.length; c += 1) {
@@ -462,7 +656,7 @@ function planSentenceBreaks(
     if (pick < 0) {
       // 松弛通道（评审：max 硬约束 + 松弛通道）：允许越过 max 至多 SLACK_WORDS 词去够语法候选，
       // 用「少量超长行」换取「不掉进无意义硬切」，超 max 行比例由门禁单独统计。
-      const hiSlack = Math.min(target + SLACK_WORDS, end - min);
+      const hiSlack = Math.min(target + SLACK_WORDS, to - min);
       for (let c = 0; c < candidates.length; c += 1) {
         const idx = candidates[c].index;
         if (idx < lo || idx > hiSlack) continue;
@@ -478,7 +672,7 @@ function planSentenceBreaks(
       // 才放宽右界到 end-min 去找语法候选，此类超 max 行单独统计。
       for (let c = 0; c < candidates.length; c += 1) {
         const idx = candidates[c].index;
-        if (idx < lo || idx > end - min) continue;
+        if (idx < lo || idx > to - min) continue;
         const score = Math.abs(idx - target) * 2 + penalties[c];
         if (score < best || (score === best && idx > pick)) {
           best = score;
@@ -486,31 +680,71 @@ function planSentenceBreaks(
         }
       }
     }
-    if (pick < 0) break;
+    if (pick < 0) {
+      // 尾巴仍然超长且窗口内外都没有严格候选：改用**放宽候选**补断
+      // （放宽只针对「行尾裸功能词」这一条，位置仍由服务端 spaCy 授权）。
+      // 绝不按字符长度自己发明断点 —— 那正是架构师批评的「固定字符长度凑行」。
+      if (allowed !== null && to - cursor > max) {
+        let best = -1;
+        let bestGap = Number.POSITIVE_INFINITY;
+        // 候选池 = 严格候选 + 放宽候选：窗口内一个都没有时，就近取「最近的授权断点」，
+        // 包括 spaCy 给出的谓词起点（plain，评分最差，平时不会被选中）。
+        const pool = candidates.concat(lenientCandidates);
+        for (let c = 0; c < pool.length; c += 1) {
+          const idx = pool[c].index;
+          if (idx < cursor + min || idx >= to) continue;
+          if (isInsideAtom(atoms, words[idx].from)) continue;
+          const gap = Math.abs(idx - target);
+          if (gap < bestGap || (gap === bestGap && idx > best)) {
+            best = idx;
+            bestGap = gap;
+          }
+        }
+        if (best > cursor) {
+          claimed.push(best);
+          cursor = best;
+          continue;
+        }
+      }
+      break;
+    }
     claimed.push(pick);
     cursor = pick;
   }
+  };
 
-  // 去重 + b) 合并：间距 < min 时只保留更靠后者
+  const bounds: number[] = [start, ...hardIdx, end];
+  for (let i = 0; i + 1 < bounds.length; i += 1) claimSegment(bounds[i], bounds[i + 1]);
+
+  // 去重 + b) 合并：间距 < min 时只保留更靠后者；硬断点优先保留（不被邻居顶掉）
+  const hardSet = new Set<number>(hardIdx);
+  const ordered = claimed.concat(hardIdx).sort((a, b) => a - b);
   const merged: number[] = [];
-  for (let i = 0; i < claimed.length; i += 1) {
-    const idx = claimed[i];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const idx = ordered[i];
     if (merged.length === 0) {
       merged.push(idx);
       continue;
     }
     const prev = merged[merged.length - 1];
-    if (idx - prev < min) merged[merged.length - 1] = idx;
-    else merged.push(idx);
+    if (idx === prev) continue;
+    if (idx - prev < min) {
+      if (hardSet.has(idx)) merged[merged.length - 1] = idx;
+      else if (hardSet.has(prev)) continue;
+      else merged[merged.length - 1] = idx;
+    } else merged.push(idx);
   }
 
-  // a) 片段完整性：任一侧（句首 / 句末之外）不足 min 的断点直接放弃
+  // a) 片段完整性：任一侧（句首 / 句末之外）不足 min 的断点直接放弃；硬断点豁免（已在选取时卡过 min）
   const kept: number[] = [];
   for (let i = 0; i < merged.length; i += 1) {
     const idx = merged[i];
     const leftEdge = kept.length > 0 ? kept[kept.length - 1] : start;
-    if (idx - leftEdge < min) continue;
-    if (end - idx < min) continue;
+    if (idx - leftEdge < min) {
+      if (hardSet.has(idx) && idx - leftEdge >= 1) kept.push(idx);
+      continue;
+    }
+    if (end - idx < min && !hardSet.has(idx)) continue;
     kept.push(idx);
   }
   return kept;
@@ -533,18 +767,65 @@ function lastWordOfPrevious(
   return { from: 0, to: 0, text: '' };
 }
 
-/** 把服务候选规整为「合法断点起点偏移」集合；未传候选时返回 null（表示走规则引擎的候选枚举）。 */
-function buildAllowedOffsets(
+/**
+ * 把服务候选规整为「断点起点偏移 → 断点标记」的映射；未传候选时返回 null（走规则引擎的候选枚举）。
+ * 标记来自 spaCy 的 dep（经 depToMarker 分档），用于阶段二吸附的语法优先级评分；
+ * 对外输出的 VstfBreak.marker 仍由 markerAt 按文本判定，保证两引擎的 marker 契约一致。
+ */
+function buildCandidateMarkers(
+  candidates?: readonly ServiceCandidate[] | null
+): ReadonlyMap<number, BreakMarker> | null {
+  if (!Array.isArray(candidates)) return null;
+  const map = new Map<number, BreakMarker>();
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
+    const offset = Math.round(Number(cand?.offset));
+    if (!Number.isFinite(offset) || offset <= 0) continue;
+    if (!map.has(offset)) map.set(offset, depToMarker(cand?.dep));
+  }
+  return map;
+}
+
+/**
+ * 抽取服务端标记为硬断点的 offset 集合（`, ; : —` 之后、逗号后关系代词、句读后主干谓词）。
+ * 这些位置在阶段二吸附中作为**不可跨越的分段边界**，先用窗口凑行再用窗口把它合并掉。
+ */
+function buildHardOffsets(
   candidates?: readonly ServiceCandidate[] | null
 ): ReadonlySet<number> | null {
   if (!Array.isArray(candidates)) return null;
   const set = new Set<number>();
   for (let i = 0; i < candidates.length; i += 1) {
-    const offset = Math.round(Number(candidates[i]?.offset));
+    const cand = candidates[i];
+    if (!cand?.hard) continue;
+    const offset = Math.round(Number(cand.offset));
     if (!Number.isFinite(offset) || offset <= 0) continue;
     set.add(offset);
   }
-  return set;
+  return set.size > 0 ? set : null;
+}
+
+/**
+ * 把服务候选里**带 dep 的**位置抽成「offset → 标记」映射，供层级推导使用。
+ * 与 buildCandidateMarkers 的区别：候选只有 offset、没有 dep（如测试桩）时返回 null，
+ * 让 deriveLevels 回退到文本判定，避免把「未知 dep」误当成 plain 把层级全压平。
+ */
+function buildDepMarkers(
+  candidates?: readonly ServiceCandidate[] | null
+): ReadonlyMap<number, BreakMarker> | null {
+  if (!Array.isArray(candidates)) return null;
+  const map = new Map<number, BreakMarker>();
+  let hasDep = false;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
+    const dep = cand?.dep;
+    if (typeof dep !== 'string' || dep.length === 0) continue;
+    const offset = Math.round(Number(cand?.offset));
+    if (!Number.isFinite(offset) || offset <= 0) continue;
+    hasDep = true;
+    if (!map.has(offset)) map.set(offset, depToMarker(dep));
+  }
+  return hasDep ? map : null;
 }
 
 /**
@@ -555,13 +836,15 @@ function buildAllowedOffsets(
 export function planChunkBreaks(
   text: string,
   settings: ChunkSettings,
-  candidates?: readonly ServiceCandidate[] | null
+  candidates?: readonly ServiceCandidate[] | null,
+  atoms?: readonly ServiceAtom[] | null
 ): ChunkPlan {
   const result: ChunkPlan = { breaks: [], chunkCount: 0, textLength: text ? text.length : 0 };
   if (!text || text.trim().length === 0) return result;
 
   const { min, max } = normalizeLimits(settings);
-  const allowed = buildAllowedOffsets(candidates);
+  const allowed = buildCandidateMarkers(candidates);
+  const hardOffsets = buildHardOffsets(candidates);
   const sentences = splitSentences(text);
 
   for (let s = 0; s < sentences.length; s += 1) {
@@ -581,7 +864,17 @@ export function planChunkBreaks(
       }
     }
 
-    const inner = planSentenceBreaks(words, text, 0, words.length, min, max, allowed);
+    const inner = planSentenceBreaks(
+      words,
+      text,
+      0,
+      words.length,
+      min,
+      max,
+      allowed,
+      hardOffsets,
+      atoms ?? null
+    );
     for (let i = 0; i < inner.length; i += 1) {
       result.breaks.push(words[inner[i]].from);
     }
@@ -639,7 +932,11 @@ export function markerAt(text: string, offset: number, lineStart = 0): BreakMark
  *   - 行首紧跟标点 → 沿用当前栈深（marker = 'punct'）；
  *   - 其它 → 沿用当前栈深（marker = 'plain'，仅出现在超长无候选句的强制兜底断点）。
  */
-export function deriveLevels(text: string, breaks: number[]): VstfBreak[] {
+export function deriveLevels(
+  text: string,
+  breaks: number[],
+  hints?: ReadonlyMap<number, BreakMarker> | null
+): VstfBreak[] {
   const out: VstfBreak[] = [];
   if (!text || breaks.length === 0) return out;
 
@@ -653,20 +950,41 @@ export function deriveLevels(text: string, breaks: number[]): VstfBreak[] {
     if (offset <= 0 || offset >= text.length) continue;
 
     const marker = markerAt(text, offset, lineStart);
+    // 服务引擎：spaCy 的 dep 比「行首词查表」更懂这一处到底是什么成分。
+    // 有 hint 时以 dep 分档为准（nest 抬级 / coordinator 沿用 / prep 见下方连续 PP 策略 / punct 沿用）；
+    // hint 为 plain 表示 spaCy 判定该位置不是从句或并列成分，此时不抬级（如关系词作宾语引导）。
+    let decided: BreakMarker = marker;
+    const hint = hints ? hints.get(offset) : undefined;
+    if (marker !== 'sentence' && hint === 'trunk') {
+      // 主干锚点：主句核心谓词自己领起一行，层级回到主干 0。
+      // 长难句（`Ye who ... by the morrow, attend to the history ...`）若把谓词埋在
+      // 从句尾巴上、还沿用 L3 缩进，读者会完全找不到主干。
+      depth = 0;
+      out.push({ offset, level: 0, marker: 'trunk' });
+      prevMarker = 'trunk';
+      lineStart = offset;
+      continue;
+    }
+    if (marker !== 'sentence' && hint) {
+      // 只采信 dep 能给出**更强**结论的两档：从句类（nest）与并列类（coordinator）。
+      // prep / punct / plain 一律沿用文本判定 —— 否则 `in whose dominions` 会被 dep=prep 降档，
+      // 丢掉「介词 + 关系代词 = 关系从句」的层级信号（实测会让后续 PP 误判成连续 PP 链而多抬一级）。
+      if (hint === 'nest' || hint === 'coordinator') decided = hint;
+    }
 
     if (marker === 'sentence') {
       depth = 0;
       out.push({ offset, level: 0, marker });
     } else {
-      if (marker === 'nest') depth = Math.min(depth + 1, VSTF_MAX_LEVEL);
-      else if (marker === 'prep' && prevMarker === 'prep') depth = Math.min(depth + 1, VSTF_MAX_LEVEL);
+      if (decided === 'nest') depth = Math.min(depth + 1, VSTF_MAX_LEVEL);
+      else if (decided === 'prep' && prevMarker === 'prep') depth = Math.min(depth + 1, VSTF_MAX_LEVEL);
       // 介词层级策略（v0.2 定稿）：
       //   - 单个介词（前一断点非 prep）：不抬级，避免功能词虚高；
       //   - 连续 PP 链（前一断点同为 prep，如 `in the room | on the second floor | of the building`）：
       //     抬一级，保留真实的修饰递进层次。
-      out.push({ offset, level: Math.min(depth, VSTF_MAX_LEVEL), marker });
+      out.push({ offset, level: Math.min(depth, VSTF_MAX_LEVEL), marker: decided });
     }
-    prevMarker = marker;
+    prevMarker = decided;
     lineStart = offset;
   }
   return out;
@@ -704,11 +1022,12 @@ export function linesFromBreaks(text: string, breaks: VstfBreak[]): VstfLine[] {
 export function planVstfLines(
   text: string,
   settings: ChunkSettings,
-  candidates?: readonly ServiceCandidate[] | null
+  candidates?: readonly ServiceCandidate[] | null,
+  atoms?: readonly ServiceAtom[] | null
 ): VstfPlan {
   const engine: 'rule' | 'service' = Array.isArray(candidates) ? 'service' : 'rule';
-  const plan = planChunkBreaks(text, settings, candidates);
-  const breaks = deriveLevels(text, plan.breaks);
+  const plan = planChunkBreaks(text, settings, candidates, atoms);
+  const breaks = deriveLevels(text, plan.breaks, buildDepMarkers(candidates));
   return { lines: linesFromBreaks(text, breaks), breaks, engine };
 }
 
@@ -817,8 +1136,8 @@ export class HttpBreakProvider implements BreakProvider {
         const text = pending[cursor];
         cursor += 1;
         try {
-          const candidates = await this.requestCandidates(text);
-          this.remember(text, settings, planVstfLines(text, settings, candidates).breaks);
+          const { candidates, atoms } = await this.requestCandidates(text);
+          this.remember(text, settings, planVstfLines(text, settings, candidates, atoms).breaks);
           filled += 1;
         } catch {
           // 单块预取失败不阻断其它块，逐块 sync 时再走降级；失败块数记入 prefetchFailures。
@@ -838,8 +1157,8 @@ export class HttpBreakProvider implements BreakProvider {
     const hit = this.cache.get(cacheKeyOf(text, settings));
     if (hit) return hit.slice();
     if (!(await this.probe())) throw new Error('vstf service not ready');
-    const candidates = await this.requestCandidates(text);
-    const breaks = planVstfLines(text, settings, candidates).breaks;
+    const { candidates, atoms } = await this.requestCandidates(text);
+    const breaks = planVstfLines(text, settings, candidates, atoms).breaks;
     this.remember(text, settings, breaks);
     return breaks.slice();
   }
@@ -849,8 +1168,10 @@ export class HttpBreakProvider implements BreakProvider {
     this.cache.clear();
   }
 
-  /** 请求 `POST /candidates`：只取语法边界候选，断行决策留在本地。 */
-  private async requestCandidates(text: string): Promise<ServiceCandidate[]> {
+  /** 请求 `POST /candidates`：只取语法边界候选 + 原子名词块，断行决策留在本地。 */
+  private async requestCandidates(
+    text: string
+  ): Promise<{ candidates: ServiceCandidate[]; atoms: ServiceAtom[] }> {
     const f = fetchOf();
     if (!f) throw new Error('vstf service unavailable: no fetch');
     const ctl = this.makeAbort();
@@ -862,8 +1183,8 @@ export class HttpBreakProvider implements BreakProvider {
         signal: ctl ? ctl.signal : undefined,
       });
       if (!res || !res.ok) throw new Error(`vstf candidates responded ${res ? res.status : 'n/a'}`);
-      const data = (await res.json()) as { candidates?: unknown };
-      return normalizeCandidates(data?.candidates);
+      const data = (await res.json()) as { candidates?: unknown; atoms?: unknown };
+      return { candidates: normalizeCandidates(data?.candidates), atoms: normalizeAtoms(data?.atoms) };
     } finally {
       this.clearAbort(ctl);
     }
@@ -923,12 +1244,34 @@ function cacheKeyOf(text: string, settings: ChunkSettings): string {
   return `${min}:${max}\u0000${text}`;
 }
 
+/** 原子名词块规整：只接受正长度区间，非法项丢弃。 */
+function normalizeAtoms(raw: unknown): ServiceAtom[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ServiceAtom[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i] as { start?: unknown; end?: unknown };
+    const start = Number(item?.start);
+    const end = Number(item?.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    out.push({ start: Math.round(start), end: Math.round(end) });
+  }
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
 /** 取出候选数组并做防御性规整（非法项丢弃，level 裁剪到 [0, VSTF_MAX_LEVEL]）。 */
 function normalizeCandidates(raw: unknown): ServiceCandidate[] {
   if (!Array.isArray(raw)) return [];
   const out: ServiceCandidate[] = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i] as { offset?: unknown; level?: unknown; dep?: unknown; token?: unknown };
+    const item = raw[i] as {
+      offset?: unknown;
+      level?: unknown;
+      dep?: unknown;
+      token?: unknown;
+      hard?: unknown;
+      root?: unknown;
+    };
     const offset = Number(item?.offset);
     if (!Number.isFinite(offset) || offset <= 0) continue;
     const levelRaw = Number(item?.level);
@@ -940,6 +1283,8 @@ function normalizeCandidates(raw: unknown): ServiceCandidate[] {
       level,
       dep: typeof item?.dep === 'string' ? item.dep : '',
       token: typeof item?.token === 'string' ? item.token : '',
+      hard: item?.hard === true,
+      root: item?.root === true,
     });
   }
   out.sort((a, b) => a.offset - b.offset);

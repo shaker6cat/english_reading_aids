@@ -32,6 +32,12 @@ const rows = [];
 const check = (section, name, pass, detail = '') => rows.push({ section, name, pass: !!pass, detail });
 
 /* ------------------------------ 假 spaCy 服务（记账） ------------------------------ */
+/** 取文本中第一个「从第 20 个字符之后开始的词」的起点，保证候选落在词边界。 */
+const wordStartOf = (text) => {
+  const i = text.indexOf(' ', 20);
+  return i >= 0 ? i + 1 : Math.max(1, Math.floor(text.length / 3));
+};
+
 const calls = { health: 0, candidates: 0 };
 const seenTexts = [];
 const CANDIDATES = {
@@ -51,7 +57,10 @@ globalThis.fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body || '{}');
     seenTexts.push(body.text);
     // 只在文本足够长时给一个候选，保证走「服务引擎」而非空候选兜底。
-    const list = body.text && body.text.length > 40 ? [{ ...CANDIDATES }] : [];
+    // 注意：offset 必须落在真实词边界上（真实服务返回的永远是 token 起点）。
+    // 原实现写死 offset=20，在该文本里正好落在词中间，只剩 c2「无候选硬切」兜底能出兵，
+    // 服务引擎收紧为「断点必须由 spaCy 候选授权」后就会退化成 0 行。
+    const list = body.text && body.text.length > 40 ? [{ ...CANDIDATES, offset: wordStartOf(body.text) }] : [];
     return { ok: true, status: 200, json: async () => ({ candidates: list, sentenceCount: 1 }) };
   }
   return { ok: false, status: 404, json: async () => ({}) };
