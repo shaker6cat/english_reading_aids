@@ -140,9 +140,9 @@ check('4) main.ts 接线', '规则分支存在节流强制重探（probe(true) +
   /consumeEngineReprobeSlot\(\)/.test(mainSrc) && /probe\(true\)/.test(mainSrc));
 check('4) main.ts 接线', '重探节流常量 = 60s', /const ENGINE_REPROBE_MS = 60_000;/.test(mainSrc));
 check('4) main.ts 接线', '真实请求失败后能把引擎降级回规则',
-  /failures \+= 1;/.test(mainSrc) && /setChunkEngine\('rule'\)/.test(mainSrc));
+  /failures \+= 1;/.test(mainSrc) && /setChunkEngine\('rule', \{ rerender: false \}\)/.test(mainSrc));
 check('4) main.ts 接线', '状态栏随引擎变化刷新（setChunkEngine 内驱动）',
-  /private setChunkEngine\(engine: ChunkEngine\): void \{[\s\S]{0,220}updateStatus\(\)/.test(mainSrc));
+  /private setChunkEngine\(engine: ChunkEngine, opts: \{ rerender\?: boolean \} = \{\}\): void \{[\s\S]{0,220}updateStatus\(\)/.test(mainSrc));
 
 /* ------------------------------ 5) vstf.ts 常量口径 ------------------------------ */
 const VSTF = path.join(DEV_ROOT, 'src', 'lib', 'vstf.ts');

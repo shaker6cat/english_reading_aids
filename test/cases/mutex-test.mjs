@@ -118,6 +118,25 @@ async function bundle(entry, outfile) {
 await bundle('main.ts', MAIN_OUT);
 await bundle('settings.ts', SETTINGS_OUT);
 
+// 单元层（mutex + planner）同样现场构建：此前直接 import temp/planner.bundle.mjs，
+// 该产物是人工遗留的旧文件（可能落后源码数天），断言实际测的是旧代码 —— 本次改为每次现构建。
+const UNIT_OUT = path.join(DEV_ROOT, 'temp', 'mutex-unit.bundle.mjs');
+await build({
+  stdin: {
+    contents: "export * from './lib/mutex';\nexport * from './lib/planner';",
+    resolveDir: path.join(DEV_ROOT, 'src'),
+    sourcefile: 'mutex-unit-entry.ts',
+    loader: 'ts',
+  },
+  outfile: UNIT_OUT,
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'es2020',
+  logLevel: 'silent',
+  external: ['electron'],
+});
+
 const PARAS = ['The committee reviewed every proposal. She then signed the final document and left.'];
 const BASELINE_HTML = `<div class="markdown-preview-view"><div class="markdown-preview-sizer">${PARAS.map(
   (t) => `<p>${t}</p>`
@@ -168,7 +187,7 @@ const settle = async (n = 10) => {
 
 const mainMod = await import(MAIN_OUT + `?t=${Date.now()}`);
 const settingsMod = await import(SETTINGS_OUT + `?t=${Date.now()}`);
-const unitMod = await import(path.join(DEV_ROOT, 'temp', 'planner.bundle.mjs') + `?t=${Date.now()}`);
+const unitMod = await import(UNIT_OUT + `?t=${Date.now()}`);
 const EnglishReadingPlugin = mainMod.default;
 const { RdSettingsTab } = settingsMod;
 
@@ -437,6 +456,39 @@ check('F4 不被任何规则占用', unitMod.lockedKeys({ ...OFF, beeline: true,
   check('g2 planner 兜底不触碰 F4', eff.focus === true);
   check('g3 isSuppressed 可观测到兜底压制', unitMod.isSuppressed(p.settings.features, 'bionic', p.settings.bionic.mode) === true);
   check('g4 colorChannelOwner 唯一归属 F2', unitMod.colorChannelOwner(p.settings.features, p.settings.bionic.mode) === 'beeline');
+}
+
+// ------------------------------------------------- P4 提示一致性（真机缺陷：自相矛盾）
+{
+  // h1 文案层：锁定原因不得自带「已自动关闭」。阻止开启时什么都没被关闭，
+  //    原文案被拼成「F5 不可开启：与 F2 互斥，已自动关闭：…」，一句话里两种语义互斥。
+  const reasons = unitMod.MUTEX_RULES.flatMap((r) => r.locks.map((l) => l.reason));
+  check('h1 锁定原因不含「已自动关闭」（拒绝≠关闭）', reasons.every((r) => !r.includes('已自动关闭')), reasons.join(' || '));
+  check('h2 锁定原因均写明互斥对象', reasons.every((r) => /互斥|不可用/.test(r)), reasons.join(' || '));
+
+  // h3 受阻路径：只给一条「不可开启」，且不得出现「已自动关闭」
+  const p = await loadWith(null);
+  p.settings.features = { ...clone(OFF), beeline: true, focus: true };
+  globalThis.__notices.length = 0;
+  await (p.commands || []).find((c) => c.id === 'toggle-pos').callback();
+  await settle();
+  const blocked = globalThis.__notices.filter((m) => m.includes('不可开启'));
+  check('h3 受阻只产生一条不可开启提示', blocked.length === 1, globalThis.__notices.join(' | '));
+  check('h4 受阻提示不含「已自动关闭」', blocked.every((m) => !m.includes('已自动关闭')), blocked.join(' | '));
+
+  // h5 自动关闭路径：只给一条「已自动关闭」，且不出现「不可开启」
+  const p2 = await loadWith(null);
+  p2.settings.features = { ...clone(OFF), bionic: true, focus: true };
+  globalThis.__notices.length = 0;
+  await (p2.commands || []).find((c) => c.id === 'toggle-beeline').callback();
+  await settle();
+  const closed = globalThis.__notices.filter((m) => m.includes('已自动关闭'));
+  check('h5 自动关闭路径单独成句（不混入不可开启）', closed.length >= 1 && closed.every((m) => !m.includes('不可开启')), globalThis.__notices.join(' | '));
+
+  // h6 提示出口唯一：设置页守卫不得自带第二条 Notice（同一操作只一条提示）
+  const settingsSrc = fs.readFileSync(path.join(DEV_ROOT, 'src', 'settings.ts'), 'utf8');
+  const outletCount = (settingsSrc.match(/不可开启/g) || []).length;
+  check('h6 设置页「不可开启」提示出口唯一', outletCount === 1, `count=${outletCount}`);
 }
 
 const pass = rows.filter((r) => r.pass).length;

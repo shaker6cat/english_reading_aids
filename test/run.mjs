@@ -194,6 +194,9 @@ for (const c of selected) {
     const tail =
       actual != null ? `${actual} 断言${declared != null ? `/${declared}` : ''}` : declared != null ? `--/${declared}` : 'ok';
     console.log(`${flag}  ${c.id.padEnd(24)} ${String(ms).padStart(6)}ms  ${tail.padEnd(16)} ${c.area}`);
+    // 已知缺陷记账必须进入门禁日志：用例 PASS 也不许把「仍在复现的缺陷」藏起来。
+    // 只回显 DEVIATION 明细行，不回显整份用例输出，避免日志噪音。
+    for (const line of out.split('\n').filter((l) => l.startsWith('DEVIATION |'))) console.log(`  · ${line}`);
     if (status === 'skip') {
       console.log(`  · 跳过原因：service=${serviceState}  未执行断言=${skippedAsserts}${allowServiceSkip ? '（已授权放行）' : '（阻断）'}`);
     }

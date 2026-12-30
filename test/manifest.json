@@ -1,7 +1,7 @@
 {
   "version": 2,
   "description": "T1 离线断言门禁用例清单。全部用例 status=active，失败即阻断。asserts 为「断言数冻结」基线：用例实测 TOTAL 必须与之相等，否则门禁 FAIL（2026-12-30 加固）。deviationScope 指向 test/known-deviations.json 的 scope，用例须输出 DEVIATIONS=n 且与清单条目数一致。用例依赖的 bundle 由 test/build-bundles.mjs 从 src/ 现场构建到 test/cases/（产物不入库）。",
-  "updated_at": "2026-12-30T10:40:00+08:00",
+  "updated_at": "2026-12-30T12:05:00+08:00",
   "cases": [
     {
       "id": "T1-service",
@@ -18,7 +18,7 @@
       "area": "mutex",
       "kind": "offline",
       "status": "active",
-      "asserts": 61,
+      "asserts": 67,
       "note": "互斥规则表与颜色通道归属"
     },
     {
@@ -166,6 +166,70 @@
       "status": "active",
       "asserts": 25,
       "note": "active-leaf-change（main.ts:1279，全插件唯一 workspace.on）：注册/触发/清理/退化四条路径"
+    },
+    {
+      "id": "T1-engine-switch",
+      "file": "test/cases/main-engine-switch-test.mjs",
+      "area": "F3-engine",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 28,
+      "note": "P3 引擎切换一致性：切换必重排、幂等、收尾补排、reprobe 自动重排、源码锚点"
+    },
+    {
+      "id": "T1-engine-reprobe",
+      "file": "test/cases/main-engine-reprobe-test.mjs",
+      "area": "F3-engine",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 23,
+      "note": "ENGINE_REPROBE_MS=60s 自动重探窗口：窗口边界/就绪升级/未就绪保持规则/降级记账"
+    },
+    {
+      "id": "T1-probe-boundary",
+      "file": "test/cases/f3-probe-boundary-test.mjs",
+      "area": "F3-service",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 23,
+      "note": "服务探活边界：不可达 vs 超时 vs 正常/5xx、TTL 与 force、无 fetch、不悬挂"
+    },
+    {
+      "id": "T1-block-cache",
+      "file": "test/cases/f3-block-cache-test.mjs",
+      "area": "F1",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 20,
+      "note": "BLOCK_CACHE_CAPACITY=200 LRU 淘汰、容量归一、stats 语义"
+    },
+    {
+      "id": "T1-multi-pane",
+      "file": "test/cases/main-multi-pane-test.mjs",
+      "area": "F3",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 19,
+      "note": "多窗格并发渲染：单篇会话隔离、容器绑定、代次保护、单篇重建隔离、幂等"
+    },
+    {
+      "id": "T1-unload",
+      "file": "test/cases/main-unload-test.mjs",
+      "area": "main-lifecycle",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 27,
+      "note": "onunload 清理：DOM 零残留、引用释放、卸载后幂等、宿主清理顺序"
+    },
+    {
+      "id": "T1-a11y-print",
+      "file": "test/cases/a11y-print-test.mjs",
+      "area": "a11y",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 21,
+      "note": "打印复位与 prefers-reduced-motion：CSS 覆盖面 + 运行时属性耦合"
     }
-  ]
+  ],
+  "total_asserts": 1045
 }
