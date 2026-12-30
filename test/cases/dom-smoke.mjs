@@ -5,7 +5,17 @@ import { forEachTextNode, wrapRange, clearWraps, isExcluded } from './dom.bundle
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 const { document } = dom.window;
 
-const assert = (cond, msg) => { if (!cond) { console.error('FAIL: ' + msg); process.exitCode = 1; } };
+// 断言计数：run.mjs 依据 TOTAL 做「断言数冻结」校验，缺失 TOTAL 即判该用例失败。
+let total = 0;
+let failed = 0;
+const assert = (cond, msg) => {
+  total += 1;
+  if (!cond) {
+    failed += 1;
+    console.error('FAIL: ' + msg);
+    process.exitCode = 1;
+  }
+};
 
 const root = document.createElement('div');
 root.innerHTML = [
@@ -60,3 +70,4 @@ wrapRange(p3.firstChild, 2, 2, 'rdx-bio');
 assert(p3.innerHTML === 'abc', 'wrapRange 空区间不产生变更');
 
 console.log(process.exitCode ? 'DOM SMOKE FAILED' : 'DOM SMOKE OK');
+console.log(`TOTAL=${total} PASS=${total - failed} FAIL=${failed}`);

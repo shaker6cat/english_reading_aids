@@ -7,7 +7,10 @@ import { clearWraps } from './dom.bundle.mjs';
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
 const { document, window } = dom.window;
 let failed = 0;
+// 断言计数：进入 run.mjs 统计口径（此前只报 FAIL 数，总数不可核验）。
+let total = 0;
 const assert = (cond, msg) => {
+  total += 1;
   if (!cond) {
     failed += 1;
     console.error('FAIL: ' + msg);
@@ -221,4 +224,5 @@ observer.disconnect();
 clearFocus(ip);
 
 console.log(failed === 0 ? 'FEATURES SMOKE OK' : `FEATURES SMOKE FAILED (${failed})`);
+console.log(`TOTAL=${total} PASS=${total - failed} FAIL=${failed}`);
 process.exitCode = failed === 0 ? 0 : 1;

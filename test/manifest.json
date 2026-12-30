@@ -1,7 +1,7 @@
 {
-  "version": 1,
-  "description": "T1 离线断言门禁用例清单。全部用例 status=active，失败即阻断。用例依赖的 bundle 由 test/build-bundles.mjs 从 src/ 现场构建到 test/cases/（产物不入库）。",
-  "updated_at": "2026-12-27T21:05:00+08:00",
+  "version": 2,
+  "description": "T1 离线断言门禁用例清单。全部用例 status=active，失败即阻断。asserts 为「断言数冻结」基线：用例实测 TOTAL 必须与之相等，否则门禁 FAIL（2026-12-30 加固）。deviationScope 指向 test/known-deviations.json 的 scope，用例须输出 DEVIATIONS=n 且与清单条目数一致。用例依赖的 bundle 由 test/build-bundles.mjs 从 src/ 现场构建到 test/cases/（产物不入库）。",
+  "updated_at": "2026-12-30T10:40:00+08:00",
   "cases": [
     {
       "id": "T1-service",
@@ -9,8 +9,8 @@
       "area": "F3-service",
       "kind": "offline",
       "status": "active",
-      "asserts": 23,
-      "note": "HttpBreakProvider 请求形状/候选吸附/层级/降级/时序/真实服务"
+      "asserts": 34,
+      "note": "HttpBreakProvider 请求形状/候选吸附/层级/降级/时序 + 真实服务三态门禁（online 基线 34 断言）"
     },
     {
       "id": "T1-mutex",
@@ -108,7 +108,7 @@
       "area": "lib-dom",
       "kind": "offline",
       "status": "active",
-      "asserts": null,
+      "asserts": 19,
       "note": "依赖 dom.bundle.mjs"
     },
     {
@@ -117,7 +117,7 @@
       "area": "F1+F4",
       "kind": "offline",
       "status": "active",
-      "asserts": null,
+      "asserts": 67,
       "note": "依赖 bionic/focus/dom bundle"
     },
     {
@@ -126,8 +126,9 @@
       "area": "F3",
       "kind": "offline",
       "status": "active",
-      "asserts": 274,
-      "note": "依赖 vstf.bundle.mjs + manual-expect.mjs（手写期望已入库）"
+      "asserts": 276,
+      "note": "依赖 vstf.bundle.mjs + manual-expect.mjs；已知缺陷清单改为读取 known-deviations.json 并双向门禁",
+      "deviationScope": "f3-break-snapshot"
     },
     {
       "id": "T1-snap",
@@ -135,8 +136,9 @@
       "area": "F3",
       "kind": "offline",
       "status": "active",
-      "asserts": 31,
-      "note": "依赖 vstf.bundle.mjs"
+      "asserts": 34,
+      "note": "依赖 vstf.bundle.mjs；块长改为逐行硬口径 + F3-SNAP-OVERFLOW 双向记账（不再用 15% 比例容忍）",
+      "deviationScope": "f3-snap"
     },
     {
       "id": "T1-f5-cjk",
@@ -144,7 +146,7 @@
       "area": "F5",
       "kind": "offline",
       "status": "active",
-      "asserts": 10,
+      "asserts": 12,
       "note": "D2 中文按词拆字：词首加粗/单字词/中英混合/英文短词长词不回归/幂等与还原/排除区"
     },
     {
@@ -155,6 +157,15 @@
       "status": "active",
       "asserts": 13,
       "note": "F3 阶梯层级契约：level 快照[0,1,2,3]/padding=level×16/样式与 gap 规则/关闭归零"
+    },
+    {
+      "id": "T1-view-events",
+      "file": "test/cases/main-view-events-test.mjs",
+      "area": "main-events",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 25,
+      "note": "active-leaf-change（main.ts:1279，全插件唯一 workspace.on）：注册/触发/清理/退化四条路径"
     }
   ]
 }

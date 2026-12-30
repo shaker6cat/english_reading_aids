@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "description": "结构化已知缺陷清单（双向门禁）。规则：① 缺陷仍复现 → 门禁可通过，但必须逐条输出 DEVIATION 记账明细；② 缺陷消失 → 用例必须 FAIL 并提示移除清单条目，禁止长期静默；③ 清单条目必须全部被用例实际探测，未探测即视为漏检并阻断。本清单只登记已确认为产品缺陷的行为，禁止把缺陷固化成期望快照。",
+  "updatedAt": "2026-12-30T10:30:00+08:00",
+  "entries": [
+    {
+      "id": "A1",
+      "scope": "f3-break-snapshot",
+      "defect": "动介搭配被拆（waiting / for us）",
+      "text": "Although the weather was terrible when we arrived at the station, the guide who had been waiting for us smiled.",
+      "detail": "第 3 断点起首词为 for，其前一行末词为 waiting，二者构成动介搭配被拆到两行；末行仅 3 词「for us smiled.」。原登记项记为「for 的 marker 被误判为 coordinator」，经 2026-12-30 复核：实测 marker=prep（介词分类已正确），该机制已不存在，故按当前可观测行为重新登记。原判定用「存在任一 coordinator 断点」作代理指标，与缺陷本质无关，会产生假复现。",
+      "expect": "动介搭配（waiting for）不得被断点拆开，介词短语应与所修饰的谓语同处一行",
+      "probe": "prep-phrase-split",
+      "probeArg": "for",
+      "ownerNote": "根因：断点候选只要求「语法标记起点」，没有短语完整性（动介搭配）保护。属规则引擎切分算法缺陷，规则模式最后处理。"
+    },
+    {
+      "id": "V1",
+      "scope": "f3-break-snapshot",
+      "defect": "被动分词短语被拆 + 单行超 max",
+      "text": "The letter written by the director last month was found among the files stored in the basement.",
+      "detail": "「written by」在无标点处被拆开：第 1 行为「The letter written」（3 词残行）；同时第 2 行「by the director last month was found」为 7 词，超过 maxWordsPerChunk=6。原登记项记为「第 2 行达 11~12 词」，经 2026-12-30 复核实测为 7 词，已按实测更正（原数字夸大，不可复现）。",
+      "expect": "吸附不得让任一行超过 max；分词短语内部不应断开",
+      "probe": "line-over-max",
+      "ownerNote": "根因：块长是配置硬上限，但吸附阶段无硬约束；另需短语完整性保护。属规则引擎切分算法缺陷，规则模式最后处理。"
+    },
+    {
+      "id": "F3-SNAP-OVERFLOW",
+      "scope": "f3-snap",
+      "defect": "规则引擎块长超 maxWordsPerChunk（16 句语料口径）",
+      "detail": "离线 16 句语料经规则引擎规划后，存在中间行词数 > maxWordsPerChunk=6 的行。原断言用「超 max 行比例 ≤ 15%」容忍，且因 totalLines 未累加、plan.lines 无 text 字段而恒真，属伪断言。现改为逐行硬口径记账。",
+      "expect": "规则引擎规划结果中不存在任何词数 > maxWordsPerChunk 的行（修好后删除本条目）",
+      "probe": "corpus-overflow-rows",
+      "observedRows": [
+        {
+          "key": "S1#4",
+          "words": 7,
+          "text": "from rural households was far more reliable"
+        },
+        {
+          "key": "S5#1",
+          "words": 8,
+          "text": "Students whose parents attended the meeting were asked"
+        },
+        {
+          "key": "S7#3",
+          "words": 7,
+          "text": "about his previous employer made him uncomfortable."
+        },
+        {
+          "key": "S15#6",
+          "words": 7,
+          "text": "because the budget had already been approved."
+        }
+      ],
+      "ownerNote": "同一缺陷根因（吸附阶段无块长硬约束）。规则模式最后处理，本轮只做可追踪记账，不修算法。"
+    }
+  ]
+}

@@ -366,6 +366,8 @@ check('onunload 后无残留包裹 span', window.document.querySelectorAll('span
 // ---------------------------------------------------------------- 汇总
 const failed = results.filter((r) => !r.passed);
 console.log(`\n集成冒烟：${results.length - failed.length}/${results.length} 通过`);
+// 进入 run.mjs 统计口径：此前只打印通过率，无 TOTAL → 断言数在统计盲区。
+console.log(`TOTAL=${results.length} PASS=${results.length - failed.length} FAIL=${failed.length}`);
 if (failed.length > 0) {
   console.log('失败项：', failed.map((f) => f.name).join(' | '));
   process.exitCode = 1;

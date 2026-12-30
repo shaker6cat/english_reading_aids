@@ -6,7 +6,17 @@
  *  4) 兜底：60+ 词且句内无任何语法候选的超长句，只在最接近 max 处断 1 次
  *  5) 层级一致性：level 与 markerType 严格对应（nest +1 封顶 3、coordinator 不入栈、punct 沿用、句间重置）
  */
+import { readFileSync } from 'node:fs';
 import { planVstfLines, markerAt, wordAtOffset } from './vstf.bundle.mjs';
+
+/**
+ * 结构化已知缺陷清单（双向门禁的唯一真源）。
+ * 本用例只消费 scope=f3-snap 的条目；清单缺失即视为门禁基础设施损坏，直接抛错。
+ */
+// 清单路径支持 VSTF_KNOWN_DEVIATIONS 覆盖：门禁自证时用隔离副本注入，
+// 保证「清单被改动」能被用例真实感知（否则 --deviations 只影响 runner，用例永远读仓库默认清单）。
+const DEV_FILE = process.env.VSTF_KNOWN_DEVIATIONS || new URL('../known-deviations.json', import.meta.url);
+const DEV_ENTRIES = JSON.parse(readFileSync(DEV_FILE, 'utf8')).entries;
 
 const CH = { minWordsPerChunk: 2, maxWordsPerChunk: 6 };
 const CH3 = { minWordsPerChunk: 3, maxWordsPerChunk: 7 };
@@ -134,6 +144,8 @@ let totalBreaks = 0;
 let totalTheory = 0;
 let overLines = 0;
 let totalLines = 0;
+/** 逐行超限明细（用于已知缺陷双向记账，禁止用比例掩盖）。 */
+const overRows = [];
 for (let i = 0; i < CORPUS.length; i += 1) {
   const text = CORPUS[i];
   const { plan, breaks } = planOf(text);
@@ -141,21 +153,73 @@ for (let i = 0; i < CORPUS.length; i += 1) {
   totalBreaks += breaks.length;
   totalTheory += theory.length;
   const lines = plan.lines.length;
+  totalLines += lines;
   // v0.2：「标点后可断」会带来合法断点增量，故上界改为理论值 + 容差 2（防止退化成逐词断行）。
   if (breaks.length > theory.length + 2 || lines > theory.length + 3) {
     denser.push(`S${i + 1}: breaks=${breaks.length}/${theory.length + 2} lines=${lines}/${theory.length + 3}`);
   }
   for (let k = 0; k < plan.lines.length; k += 1) {
-    const n = (plan.lines[k].text || '').trim().split(/\s+/).filter(Boolean).length;
-    if (n > CH.maxWordsPerChunk) overLines += 1;
+    // 修复（第三方审查 2026-12-30）：plan.lines 元素只有 { from, to, level }，没有 text 字段。
+    // 原实现 (plan.lines[k].text || '') 恒取空串 → n 恒为 0 → overLines 恒为 0 →
+    // 「超 max 行比例 ≤ 15%」断言在分母未累加（totalLines 恒 0）叠加下恒真，属伪断言。
+    // 现改为按 [from,to) 切片计数，并输出逐行明细供记账核验。
+    const slice = text.slice(plan.lines[k].from, plan.lines[k].to).trim();
+    const n = slice.split(/\s+/).filter(Boolean).length;
+    if (n > CH.maxWordsPerChunk) {
+      overLines += 1;
+      overRows.push({ key: `S${i + 1}#${k + 1}`, words: n, text: slice });
+    }
   }
 }
 check('3) 密度取向', '每句断点数 ≤ 理论断点数 + 2，行数 ≤ 理论行数 + 3（不被标点断点撑碎）',
   denser.length === 0, denser.join(' | ') || `breaks=${totalBreaks} theory=${totalTheory}`);
 check('3) 密度取向', '全语料总断点数 ≤ 纯词数窗口理论值的 1.3 倍（吸附仍显著减少断点）',
   totalBreaks <= totalTheory * 1.3, `${totalBreaks} <= ${(totalTheory * 1.3).toFixed(1)}`);
-check('3) 密度取向', '超 max 行比例 ≤ 15%（v0.1 基线 24.2%）',
-  overLines <= Math.ceil(totalLines * 0.15), `over=${overLines}/${totalLines}`);
+
+/* --------------------- 3b) 块长口径（硬约束 + 缺陷双向记账） ---------------------
+ * 第三方审查 P0-4：原断言「超 max 行比例 ≤ 15%」是比例容忍，且因 totalLines 从未累加、
+ * plan.lines 元素无 text 字段，分子分母同时恒 0，实为恒真伪断言。现改为逐行硬口径：
+ *   · 每条超限行必须逐行登记在 known-deviations.json 的 F3-SNAP-OVERFLOW.observedRows 内；
+ *   · 实测明细与登记明细必须逐项相等 —— 新增未登记超限行 → FAIL（缺陷扩大）；
+ *   · 登记行已消失 → FAIL（必须移除登记，禁止长期静默）；
+ *   · 缺陷仍复现期间门禁可通过，但强制输出 DEVIATION 记账明细。
+ */
+const devOverflow = DEV_ENTRIES.find((e) => e.id === 'F3-SNAP-OVERFLOW');
+const registeredRows = (devOverflow && Array.isArray(devOverflow.observedRows) ? devOverflow.observedRows : []);
+const actualKeys = overRows.map((r) => r.key);
+const unregistered = overRows.filter((r) => !registeredRows.some((g) => g.key === r.key));
+const staleRegistered = registeredRows.filter((g) => !overRows.some((r) => r.key === g.key));
+
+check(
+  '3b) 块长口径',
+  '超 max 的每一行都已登记在已知缺陷清单（未登记即缺陷扩大，必须失败）',
+  unregistered.length === 0,
+  unregistered.length === 0
+    ? `registered=${registeredRows.length}/${overRows.length}`
+    : `未登记=${unregistered.map((r) => `${r.key}(${r.words}词:"${r.text}")`).join(' | ')}`
+);
+check(
+  '3b) 块长口径',
+  '清单登记的每条超限行仍能在实测中复现（已修复须移除条目，不得长期静默）',
+  staleRegistered.length === 0,
+  staleRegistered.length === 0 ? 'none-stale' : `已消失待移除=${staleRegistered.map((g) => g.key).join(',')}`
+);
+check(
+  '3b) 块长口径',
+  '已知缺陷条目存在时实测必须仍有超限行（条目不得空转）',
+  !(devOverflow && overRows.length === 0),
+  devOverflow ? (overRows.length === 0 ? '条目存在但实测 0 条超限 → 应删除 F3-SNAP-OVERFLOW' : `observed=${overRows.length}`) : '条目已移除'
+);
+if (overRows.length > 0) {
+  console.log(
+    `DEVIATION | id=F3-SNAP-OVERFLOW | scope=f3-snap | state=${
+      unregistered.length === 0 ? 'still-broken' : 'changed'
+    } | observed=${overRows.length}/${totalLines}行 | rows=${overRows
+      .map((r) => `${r.key}=${r.words}词`)
+      .join(',')}`
+  );
+}
+console.log(`DEVIATIONS=${DEV_ENTRIES.filter((e) => e.scope === 'f3-snap').length}`);
 
 /* ----------------------- 4) 兜底：超长无候选句 ----------------------- */
 // 62 词、句内无任何语法候选（占位词构成，确保零候选）

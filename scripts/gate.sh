@@ -18,6 +18,21 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# ── Node 运行时约束 ──
+# 测试与构建约定使用 Homebrew 的 node（/opt/homebrew/bin/node）。
+# 系统 node 可能版本过低（ESM / JSON / AbortSignal.timeout 行为差异），故显式前置并校验来源，
+# 避免「换台机器就静默走旧 node」导致门禁结论不可比。
+if [ -d /opt/homebrew/bin ]; then
+  PATH="/opt/homebrew/bin:$PATH"
+  export PATH
+fi
+NODE_BIN="$(command -v node || true)"
+if [ -z "$NODE_BIN" ]; then
+  printf '\033[31m未找到 node（期望 /opt/homebrew/bin/node）\033[0m\n'
+  exit 2
+fi
+NODE_VER="$("$NODE_BIN" -v 2>/dev/null || echo '?')"
+
 PLUGIN_DIR="/Users/diessen/Documents/fire_service_certification_exam/.obsidian/plugins/english-reading"
 GATE_DIR="$ROOT/temp/gate"
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -101,12 +116,14 @@ run_t1() {
     return
   fi
 
-  step "T1 离线断言（test/run.mjs ${RUN_ARGS[*]:-全部}）"
+  step "T1 离线断言（test/run.mjs ${RUN_ARGS[*]:-全部}）｜node $NODE_VER @ $NODE_BIN"
   # 兼容 bash 3.2（macOS 自带）：空数组不能用 "${arr[@]:-}"，会塞入空字符串参数
+  # 退出码承载三重门禁结论：断言数冻结 / 真实服务三态 / 已知缺陷双向记账（详见 test/run.mjs 头注释）。
+  # 注意 pipeline 需 pipefail（脚本已 set -o pipefail），否则 tee 会吞掉失败码。
   if node test/run.mjs ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} 2>&1 | tee -a "$LOG"; then
-    ok "T1 全绿"
+    ok "T1 全绿（断言数冻结 + 服务三态 + 缺陷记账均通过）"
   else
-    bad "T1 存在失败用例"
+    bad "T1 门禁不通过（失败用例 / 断言数漂移 / 服务跳过未授权 / 缺陷记账不符）"
   fi
 }
 

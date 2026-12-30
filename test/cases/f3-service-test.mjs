@@ -42,6 +42,9 @@ const REAL_FETCH = globalThis.fetch;
 const rows = [];
 const check = (section, name, pass, detail = '') => rows.push({ section, name, pass: !!pass, detail });
 
+/** 真实服务三态门禁的跳过记账（非 online 时由第 7 段写入）。 */
+let serviceSkip = null;
+
 /* ------------------------------ 语料与工具 ------------------------------ */
 const CORPUS = [
   'The researchers who conducted the survey argued that the data collected from rural households was far more reliable than the figures published by the ministry.',
@@ -401,16 +404,54 @@ const syncOk = async (provider, text, settings = CH) => {
 /* -------------------- 7) 真实服务联通（服务未启动则跳过） -------------------- */
 {
   // 本段直接打真实 http://127.0.0.1:8765，验证「桩以外的真实链路」。
-  // 服务未启动时只打印 INFO，不产生 PASS/FAIL，保证回归在无服务环境下仍然稳定可重复。
-  // 修复：原实现是自赋值（取当前 fetch 再赋回去），前面的 installFetch 桩从未被撤掉，
+  //
+  // 三态门禁（第三方审查 2026-12-30 P0-1 加固）：online / unreachable / timeout 必须可区分。
+  // 原实现是 `if (!ready) console.log('[INFO] 跳过')` —— 服务不可达时门禁仍判 PASS，
+  // 等于「删掉服务也能全绿」，跳过完全失明。现在非 online 状态一律计入 skippedAsserts，
+  // 并以 exit 3（SKIP-blocking）退出，由 runner 依 --allow-service-skip 裁决是否放行。
+  // 历史修复：原实现是自赋值（取当前 fetch 再赋回去），installFetch 桩从未被撤掉，
   // 本段一直在打桩，真实链路其实从未被验证过。改为从文件头保存的原始 fetch 复原。
   globalThis.fetch = REAL_FETCH;
   resetVstfServiceHealth();
   const real = new HttpBreakProvider('http://127.0.0.1:8765', 1500);
-  const ready = await real.probe(true);
-  if (!ready) {
-    console.log('[INFO] 本地 spaCy 服务未启动，跳过真实链路检查');
-  } else {
+
+  const SERVICE_PROBE_TIMEOUT_MS = 1500;
+  /** 自行探测服务状态：不依赖 HttpBreakProvider.probe（它 catch 掉一切异常，无法区分超时与拒连）。 */
+  const probeServiceState = async () => {
+    if (typeof REAL_FETCH !== 'function') return { state: 'unreachable', detail: 'env-no-fetch' };
+    try {
+      const signal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(SERVICE_PROBE_TIMEOUT_MS)
+          : undefined;
+      const res = await REAL_FETCH(`http://127.0.0.1:8765${VSTF_HEALTH_PATH}`, { method: 'GET', signal });
+      if (!res || !res.ok) return { state: 'unreachable', detail: `health-HTTP-${res ? res.status : 'none'}` };
+      const body = await res.json().catch(() => null);
+      if (body && body.status === 'ok') return { state: 'online', detail: `model=${body.model || '?'}` };
+      return { state: 'unreachable', detail: `health-not-ok:${JSON.stringify(body).slice(0, 60)}` };
+    } catch (err) {
+      const name = (err && err.name) || '';
+      const code = (err && err.cause && err.cause.code) || '';
+      const timeout = name === 'TimeoutError' || name === 'AbortError' || code === 'ETIMEDOUT';
+      return {
+        state: timeout ? 'timeout' : 'unreachable',
+        detail: `${code || name || String(err).slice(0, 80)}${timeout ? `@${SERVICE_PROBE_TIMEOUT_MS}ms` : ''}`,
+      };
+    }
+  };
+  const svc = await probeServiceState();
+  console.log(`SERVICE_STATE=${svc.state}`);
+  console.log(`SERVICE_DETAIL=${svc.detail}`);
+
+  /**
+   * online 基线下的真实链路断言数。SKIP 时按此数记账，
+   * 使「跳过」在结论行与 runner 汇总中可见（而非静默消失）。
+   */
+  const SERVICE_ASSERT_COUNT = 6;
+  if (svc.state !== 'online') {
+    serviceSkip = { state: svc.state, detail: svc.detail, skipped: SERVICE_ASSERT_COUNT };
+  }
+  if (svc.state === 'online') {
     const { breaks, err } = await syncOk(real, NEST_TEXT);
     check('7) 真实服务', '真实 /candidates 驱动出断点', !err && breaks.length > 0,
       err ? String(err) : `breaks=${breaks.map((b) => b.offset + ':' + b.level).join(',')}`);
@@ -484,5 +525,9 @@ for (const s of sections) {
     if (!r.pass) console.error(`  FAIL | ${r.name} | ${r.detail}`);
   }
 }
-console.log(`TOTAL=${rows.length} PASS=${pass} FAIL=${fail}`);
-process.exit(fail === 0 ? 0 : 1);
+const skipped = serviceSkip ? serviceSkip.skipped : 0;
+console.log(
+  `TOTAL=${rows.length} PASS=${pass} FAIL=${fail}${skipped ? ` SKIPPED=${skipped}` : ''}`
+);
+// exit 3 = SKIP-blocking：用例本身通过，但真实服务未参与验证，门禁不得据此判绿。
+process.exit(fail !== 0 ? 1 : skipped ? 3 : 0);

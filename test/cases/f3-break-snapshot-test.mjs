@@ -16,8 +16,18 @@
  *
  * 已知产品缺陷（不固化，只跟踪）见文件末尾 KNOWN_DEVIATIONS。
  */
+import { readFileSync } from 'node:fs';
 import { planVstfLines, VSTF_MAX_LEVEL } from './vstf.bundle.mjs';
 import { MANUAL_EXPECT, MANUAL_IDS } from './manual-expect.mjs';
+
+/**
+ * 结构化已知缺陷清单（双向门禁唯一真源）。
+ * 清单缺失即视为门禁基础设施损坏，直接抛错（不允许「读不到清单就当没有缺陷」）。
+ */
+// 清单路径支持 VSTF_KNOWN_DEVIATIONS 覆盖：门禁自证时用隔离副本注入，
+// 保证「清单被改动」能被用例真实感知（否则 --deviations 只影响 runner，用例永远读仓库默认清单）。
+const DEV_FILE = process.env.VSTF_KNOWN_DEVIATIONS || new URL('../known-deviations.json', import.meta.url);
+const DEV_ENTRIES = JSON.parse(readFileSync(DEV_FILE, 'utf8')).entries.filter((e) => e.scope === 'f3-break-snapshot');
 
 const SETTINGS = { minWordsPerChunk: 2, maxWordsPerChunk: 6 };
 
@@ -746,40 +756,79 @@ check('语料', '包含强制断点（marker=plain）样本', forcedCovered, '�
  * 审计算出的 A1 / V1 两句，经逐词复核确认均为**产品缺陷**，因此不进冻结快照（否则等于把缺陷固化成期望），
  * 仅在此登记并在测试输出中显式列出，待修好后连同语料一起补回快照。
  */
-const KNOWN_DEVIATIONS = [
-  {
-    id: 'A1',
-    text: 'Although the weather was terrible when we arrived at the station, the guide who had been waiting for us smiled.',
-    defect: '从句边界与逗号错位 + 词性误判',
-    detail:
-      '第 3 个断点落在 "for us smiled" 的 for 上，marker 记为 coordinator，但该 for 是介词（"等待我们"），' +
-      '应入栈；同时第 2 个断点吸附到 "who" 使 "the guide" 被留在 when-从句行内，未按逗号收口。',
-    expect: 'for 应按介词处理并使末行入栈；逗号后应优先断在标点候选处',
-  },
-  {
-    id: 'V1',
-    text: 'The letter written by the director last month was found among the files stored in the basement.',
-    defect: '被动分词短语被拆 + 单行超 max',
-    detail:
-      '"written by" 在无标点处被拆开，且吸附后第 2 行达 11~12 词，超过 maxWordsPerChunk=6；密度约束被吸附覆盖。',
-    expect: '吸附不得让任一行超过 max；分词短语内部不应断开',
-  },
-];
+const KNOWN_DEVIATIONS = DEV_ENTRIES;
+
+/**
+ * 双向门禁（第三方审查 2026-12-30 P0-3 加固）：
+ *   ① 缺陷仍复现 → 门禁可通过，但必须逐条输出 DEVIATION 记账明细（禁止静默通过）；
+ *   ② 缺陷消失 → 必须 FAIL 并提示移除清单条目（禁止长期静默）；
+ *   ③ 清单条目必须全部被本用例真实探测（probe 未识别即视为漏检，阻断）。
+ * 清单真源：test/known-deviations.json（scope=f3-break-snapshot）。
+ */
+const probeDeviation = (d) => {
+  const plan = planVstfLines(d.text, SETTINGS);
+  const wordsOf = (l) => d.text.slice(l.from, l.to).trim().split(/\s+/).filter(Boolean).length;
+  if (d.probe === 'prep-phrase-split') {
+    // 精确刻画「动介搭配被拆」：断点起首词为指定介词，且其前一行末词是该介词的支配动词（-ing 分词）。
+    const target = String(d.probeArg || '').toLowerCase();
+    const idx = plan.breaks.findIndex((b) =>
+      d.text.slice(b.offset).toLowerCase().startsWith(`${target} `)
+    );
+    if (idx < 0) return { reproduced: false, observed: `no-break@"${target}"` };
+    const prevLine = plan.lines[idx];
+    const prevWords = d.text.slice(prevLine.from, prevLine.to).trim().split(/\s+/).filter(Boolean);
+    const lastWord = (prevWords[prevWords.length - 1] || '').toLowerCase().replace(/[^a-z]/g, '');
+    const split = /ing$/.test(lastWord);
+    return {
+      reproduced: split,
+      observed: `break@"${target}"@${plan.breaks[idx].offset} after "${lastWord}"`,
+    };
+  }
+  if (d.probe === 'line-over-max') {
+    const over = plan.lines.filter((l) => wordsOf(l) > SETTINGS.maxWordsPerChunk);
+    return {
+      reproduced: over.length > 0,
+      observed: over.length ? `${over.length}行超max(${over.map(wordsOf).join('/')})` : '0行超max',
+    };
+  }
+  return { reproduced: null, observed: `unknown-probe:${d.probe}` };
+};
+
 check(
-  '覆盖',
-  '已知偏差清单与生成器排除项一致（2 条，均为待修产品缺陷）',
-  KNOWN_DEVIATIONS.length === 2 && KNOWN_DEVIATIONS.every((d) => !SNAPSHOT.some((r) => r.id === d.id)),
+  '已知缺陷记账',
+  `清单条目与生成器排除项一致（${KNOWN_DEVIATIONS.length} 条，均不得进入冻结快照）`,
+  KNOWN_DEVIATIONS.length === DEV_ENTRIES.length && KNOWN_DEVIATIONS.every((d) => !SNAPSHOT.some((r) => r.id === d.id)),
   `ids=${KNOWN_DEVIATIONS.map((d) => d.id).join(',')}`
 );
-const deviationStillBroken = KNOWN_DEVIATIONS.map((d) => {
-  const plan = planVstfLines(d.text, SETTINGS);
-  return { id: d.id, fixed: !(d.id === 'A1' ? plan.breaks.some((b) => (b.marker || '') === 'coordinator') : plan.lines.some((l) => d.text.slice(l.from, l.to).trim().split(/\s+/).length > SETTINGS.maxWordsPerChunk)) };
-});
-console.log('--- TODO（待修产品缺陷，未纳入快照） ---');
-for (const d of KNOWN_DEVIATIONS) {
-  const state = deviationStillBroken.find((x) => x.id === d.id).fixed ? '已修复（可补回快照）' : '仍复现';
-  console.log(`TODO | ${d.id} | ${d.defect} | ${state} | ${d.expect}`);
+
+const devStates = KNOWN_DEVIATIONS.map((d) => ({ ...d, ...probeDeviation(d) }));
+
+check(
+  '已知缺陷记账',
+  '清单内每个条目的 probe 都被本用例识别并真实执行（未识别即漏检）',
+  devStates.every((s) => s.reproduced !== null),
+  devStates.filter((s) => s.reproduced === null).map((s) => `${s.id}:${s.observed}`).join(',') || 'all-probed'
+);
+
+const fixedNow = devStates.filter((s) => s.reproduced === false);
+check(
+  '已知缺陷记账',
+  '清单内缺陷若已不再复现，必须移除条目并补回冻结快照（禁止长期静默）',
+  fixedNow.length === 0,
+  fixedNow.length === 0
+    ? 'all-still-broken'
+    : `已修复待移除=${fixedNow.map((s) => `${s.id}(${s.observed})`).join(' | ')}`
+);
+
+console.log('--- 已知缺陷记账（双向门禁：仍复现→记账通过；已修复→阻断） ---');
+for (const s of devStates) {
+  console.log(
+    `DEVIATION | id=${s.id} | scope=f3-break-snapshot | state=${
+      s.reproduced ? 'still-broken' : s.reproduced === false ? 'fixed' : 'probe-unknown'
+    } | observed=${s.observed} | expect=${s.expect}`
+  );
 }
+console.log(`DEVIATIONS=${KNOWN_DEVIATIONS.length}`);
 
 /* ------------------------------ R4 覆盖缺口断言 ------------------------------ */
 const wordCountOf = (row) => row.text.trim().split(/\s+/).length;
@@ -832,7 +881,8 @@ check(
     .map((r) => r.id)
     .join(',')}`
 );
-const deviants = SNAPSHOT.filter((r) => KNOWN_DEVIATIONS.includes(r.id));
+// 修复：KNOWN_DEVIATIONS 已为对象数组，原 includes(r.id) 恒 false → 该断言恒真（伪断言）。
+const deviants = SNAPSHOT.filter((r) => KNOWN_DEVIATIONS.some((d) => d.id === r.id));
 check(
   '覆盖',
   '已知产品缺陷样本（A1/V1）不得进入冻结快照',

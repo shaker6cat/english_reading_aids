@@ -60,10 +60,47 @@ export class Plugin {
   registerEvent() {}
   registerDomEvent() {}
   registerInterval() { return 0; }
+  // 补齐状态栏 / 功能区图标：缺这两个方法时 onload 会中途抛错，
+  // 导致 registerViewEvents 之后的装配（chunkBtnEl、statusEl）永远无法在测试中被观察到。
+  addStatusBarItem() {
+    const el = document.createElement('div');
+    el.className = 'status-bar-item';
+    el.toggleClass = (cls, on) => {
+      const want = on === undefined ? !el.classList.contains(cls) : Boolean(on);
+      if (want) el.classList.add(cls); else el.classList.remove(cls);
+      return el;
+    };
+    el.addClass = (c) => { el.classList.add(c); return el; };
+    el.removeClass = (c) => { el.classList.remove(c); return el; };
+    el.setText = (t) => { el.textContent = t; return el; };
+    document.body.appendChild(el);
+    return el;
+  }
+  addRibbonIcon(icon, title, cb) {
+    const el = document.createElement('div');
+    el.__ribbonTitle = title;
+    el.__ribbonCb = cb;
+    return el;
+  }
   async loadData() { return globalThis.__loadData ? globalThis.__loadData() : null; }
   async saveData(d) { globalThis.__saved = JSON.parse(JSON.stringify(d)); }
   onload() {}
   onunload() {}
+  // 宿主语义补齐：register() 登记清理回调，unload() 按 Obsidian 顺序执行
+  //「先 onunload()，再 LIFO 执行 register 回调」。缺这两个方法时，
+  // 插件里的 this.register(() => ws.offref?.(ref)) 会抛错并被 catch 吞掉，
+  // 导致 offref 清理路径在测试中永远观测不到（假绿）。
+  register(cb) {
+    if (!this.__cleanups) this.__cleanups = [];
+    this.__cleanups.push(cb);
+    return cb;
+  }
+  async unload() {
+    await this.onunload();
+    const list = this.__cleanups || [];
+    this.__cleanups = [];
+    for (let i = list.length - 1; i >= 0; i -= 1) list[i]();
+  }
 }
 export class PluginSettingTab {
   constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = document.createElement('div'); }
