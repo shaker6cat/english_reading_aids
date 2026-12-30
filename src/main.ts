@@ -61,10 +61,18 @@ const CHUNK_READING_ONLY_HINT = '仅阅读视图可用';
  * 场景：Obsidian 先启动、spaCy 服务后启动；不重探则整场会话被固化为规则引擎。
  * 间隔取值需远大于探活 TTL（30s），避免每次渲染都打扰 /health。
  *
- * 已知限制（有意为之）：恢复完全由渲染事件驱动，不加 setInterval 定时自恢复。
- * 因此用户静止（不再触发任何渲染）期间即使服务恢复，引擎也要等下一次渲染才会切回服务引擎。
+ * 已知限制（有意为之）：恢复由渲染事件驱动，不加 setInterval 定时自恢复。
+ * 但纯渲染驱动会导致「用户静止读完一屏、期间服务起来了」永远切不回去，
+ * 因此再补一条**用户动作驱动**的恢复通道（窗口重新获得焦点 / 页面恢复可见），
+ * 见 reprobeEngineOnActivate()。两条通道共用同一探活入口，互不冲突。
  */
 const ENGINE_REPROBE_MS = 60_000;
+
+/** 用户动作触发重探的独立节流（ms）。
+ * 场景：Obsidian 先起、spaCy 后起 —— 用户切回窗口那一刻就应立刻升级到服务引擎，而不是等 60s 或下一次渲染。
+ * 取 5s：窗口切换场景下足够宽松，不会因反复切窗把 /health 打成高频请求。
+ */
+const ENGINE_FOCUS_REPROBE_MS = 5_000;
 
 /** 失败态强制探活的独立限频（ms）。
  * 场景：/health 正常但 /candidates 持续失败（服务半死），此时每次渲染都会出现真实请求失败。
@@ -196,6 +204,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
   private engineReprobeAt = 0;
   /** 服务引擎分支下「失败态强制探活」的节流时间戳（ms）；与 engineReprobeAt 相互独立。 */
   private healthProbeAt = 0;
+  /** 用户动作（窗口聚焦 / 页面可见）触发重探的节流时间戳（ms）；与上面两个窗口相互独立。 */
+  private focusReprobeAt = 0;
   /** 渲染代次：每次清理都自增，异步流程据此丢弃对已失效 DOM 的写入（C9 取消保护）。 */
   private renderEpoch = 0;
   /** F3 运行态按钮（状态栏）：阅读视图可点，编辑模式置灰。 */
@@ -235,6 +245,14 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.updateStatus();
     // F3 引擎探测：本地服务就绪则走服务，否则降级到规则引擎并在状态栏显示「引擎：规则」。
     void this.detectChunkEngine();
+    // 用户动作驱动的引擎自愈：服务晚于 Obsidian 启动时，切回窗口 / 页面恢复可见即自动升级到服务引擎。
+    // 刻意不用 setInterval —— 只在真实用户动作上探活，避免空转请求与既有「无定时器」约束冲突。
+    this.registerDomEvent(window, 'focus', () => {
+      void this.reprobeEngineOnActivate();
+    });
+    this.registerDomEvent(document, 'visibilitychange', () => {
+      if (!document.hidden) void this.reprobeEngineOnActivate();
+    });
     // 插件启用前已经渲染好的阅读视图不会重跑 post processor，这里统一补一次渲染。
     this.refresh();
   }
@@ -253,6 +271,61 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       engine = 'rule';
     }
     this.setChunkEngine(engine);
+  }
+
+  /**
+   * 用户动作驱动的服务引擎恢复：当前仍是规则引擎时，强制探活本地服务，就绪则升级并立即重排。
+   *
+   * 为什么需要它：applyChunkTo 里的重探只在「发生渲染」时才跑。用户打开 Obsidian 时服务未起、
+   * 随后启动 spaCy 服务，只要不再触发新渲染（静止阅读 / 只是滚动），就永远停在规则引擎 ——
+   * 表现为「服务明明活着，状态栏还是引擎：规则」。本方法用窗口聚焦 / 页面可见这类真实用户动作补齐恢复通道。
+   *
+   * 幂等与开销：已是服务引擎直接返回；F3 未开启返回；5s 节流窗口内返回；探活走 probe(true) 绕过 30s TTL 缓存。
+   */
+  private async reprobeEngineOnActivate(): Promise<void> {
+    if (this.chunkEngine === 'service') return;
+    // 判据必须是「会话级 F3 是否有任一笔记开启」：features.chunk 在 loadSettings 里被恒置 false
+    // （F3 不参与 data.json 持久化），拿它判断会让本方法永久短路。
+    if (this.chunkSession.size === 0) return;
+    const now = Date.now();
+    if (this.focusReprobeAt !== 0 && now - this.focusReprobeAt < ENGINE_FOCUS_REPROBE_MS) return;
+    this.focusReprobeAt = now;
+    let ready = false;
+    try {
+      ready = (await this.getChunkProvider().probe(true)) === true;
+    } catch {
+      ready = false;
+    }
+    if (!ready) return;
+    this.setChunkEngine('service');
+    this.updateStatus();
+    this.updateChunkButton();
+    // 立即按服务引擎重排当前笔记，避免「状态栏已切、屏幕仍是规则产物」的不一致。
+    this.refresh();
+  }
+
+  /**
+   * 手动重探（命令面板「重新探测意群引擎」）：绕过 5s 节流与 30s TTL 缓存，把结果直接告诉用户。
+   *
+   * 为什么需要：引擎是自动探测的，界面上没有开关。服务没起时用户只会看到「引擎：规则」且
+   * 无从知道原因；本命令给出一条明确的失败原因与恢复路径，就绪时立刻升级并按服务引擎重排。
+   */
+  private async rescanChunkEngineManually(): Promise<void> {
+    let ready = false;
+    try {
+      ready = (await this.getChunkProvider().probe(true)) === true;
+    } catch {
+      ready = false;
+    }
+    if (!ready) {
+      this.setChunkEngine('rule');
+      new Notice('未探测到本地意群服务（127.0.0.1:8765）。启动服务：终端执行 tools/vstf-service/start.sh，然后重新执行本命令。', 8000);
+      return;
+    }
+    this.setChunkEngine('service');
+    this.focusReprobeAt = Date.now();
+    this.refresh();
+    new Notice('已切换到意群服务引擎（spaCy）');
   }
 
   /** 取插件级 provider 单例（懒创建）：缓存随插件生命周期存活，卸载即释放。 */
@@ -1011,6 +1084,13 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       },
     });
     this.addCommand({
+      id: 'rescan-chunk-engine',
+      name: '重新探测意群引擎（切换到服务模式）',
+      callback: () => {
+        void this.rescanChunkEngineManually();
+      },
+    });
+    this.addCommand({
       id: 'toggle-pos',
       name: '切换词性高亮（F1）',
       callback: () => {
@@ -1104,6 +1184,11 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
   private async setChunkForPath(path: string, value: boolean): Promise<void> {
     if (value) this.chunkSession.set(path, true);
     else this.chunkSession.delete(path);
+    if (value) {
+      // 刚打开 F3：此刻探活最符合预期（服务活着就该走服务引擎），不受任何节流窗口约束。
+      this.focusReprobeAt = 0;
+      void this.reprobeEngineOnActivate();
+    }
     // F3 参与渲染管线，总开关必须为 on，否则 onPostProcess 会直接返回。
     this.enabled = this.hasActiveFeature();
     this.updateChunkButton();

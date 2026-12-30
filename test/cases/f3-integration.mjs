@@ -168,7 +168,7 @@ const ids = (plugin.commands || []).map(c => c.id);
 check('命令含 toggle-chunk', ids.includes('toggle-chunk'), ids.join(','));
 check('命令含 toggle-beeline', ids.includes('toggle-beeline'), ids.join(','));
 check('命令含 toggle-pos', ids.includes('toggle-pos'), ids.join(','));
-check('命令总数 = 8', ids.length === 8, ids.join(','));
+check('命令总数 = 9', ids.length === 9, ids.join(','));
 
 const ctx = { sourcePath: 'a.md' };
 // F3 改造后：F3 开关是「按笔记运行态」（chunkSession Map），不再是 settings.features.chunk。

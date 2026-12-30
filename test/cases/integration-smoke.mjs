@@ -222,7 +222,7 @@ check('onload 后 body 带 data-rdx="on"', window.document.body.getAttribute('da
 check('F5 模式镜像到 document 级容器', window.document.body.getAttribute('data-rdx-bio-mode') === 'weight');
 check('默认预设为 scan', plugin.settings.preset === 'scan');
 check('scan 只开 F5+F4', plugin.settings.features.bionic === true && plugin.settings.features.focus === true && plugin.settings.features.beeline === false && plugin.settings.features.pos === false && plugin.settings.features.chunk === false);
-check('注册了 8 个命令', plugin.commands.length === 8, String(plugin.commands.length));
+check('注册了 9 个命令', plugin.commands.length === 9, String(plugin.commands.length));
 check('命令 id 齐全', ['toggle-all', 'cycle-preset', 'toggle-bionic', 'toggle-focus', 'toggle-chunk', 'toggle-beeline', 'toggle-pos'].every((id) => plugin.commands.some((c) => c.id === id)), plugin.commands.map((c) => c.id).join(','));
 check('状态栏显示预设与激活态', typeof plugin.statusEl?.textContent === 'string' && plugin.statusEl.textContent.includes('scan'), plugin.statusEl?.textContent);
 
