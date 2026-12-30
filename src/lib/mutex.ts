@@ -55,8 +55,8 @@ export const MUTEX_RULES: readonly MutexRule[] = [
     id: 'beeline-exclusive',
     active: (features) => features.beeline === true,
     locks: [
-      { key: 'bionic', reason: '与 F2（Beeline）互斥，已自动关闭：F2 独占 color 通道。' },
-      { key: 'pos', reason: '与 F2（Beeline）互斥，已自动关闭：F2 独占 color 通道。' },
+      { key: 'bionic', reason: '与 F2（Beeline）互斥：F2 独占 color 通道，两者不能同时开启。' },
+      { key: 'pos', reason: '与 F2（Beeline）互斥：F2 独占 color 通道，两者不能同时开启。' },
     ],
   },
   {

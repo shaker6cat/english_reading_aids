@@ -195,6 +195,13 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
   /** F3 当前引擎（默认规则引擎；探测到本地服务后切换）。 */
   private chunkEngine: ChunkEngine = 'rule';
   /**
+   * P3 引擎切换的「待重排」标记。
+   * 渲染链路内部切引擎时不能就地 refresh（会把正在进行的渲染撕成两半、写出双份结构），
+   * 只置位；由 renderAll / renderNote 在收尾时统一补一次整篇重排，保证
+   * 「状态栏口径」与「屏幕上实际的切块产物」不会长期不一致。
+   */
+  private engineDirty = false;
+  /**
    * F3 服务引擎 provider（插件级单例）：
    * 规划缓存挂在实例上，切笔记 / 切块 / 重排都复用同一份缓存，未改动段落直接命中、0 次 POST /candidates。
    * 卸载时置 null 释放（缓存不落盘）。
@@ -297,11 +304,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
       ready = false;
     }
     if (!ready) return;
+    // 切引擎后由 setChunkEngine 统一触发整篇重排（P3 一致性契约），此处不再单独 refresh。
     this.setChunkEngine('service');
-    this.updateStatus();
-    this.updateChunkButton();
-    // 立即按服务引擎重排当前笔记，避免「状态栏已切、屏幕仍是规则产物」的不一致。
-    this.refresh();
   }
 
   /**
@@ -324,7 +328,6 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     }
     this.setChunkEngine('service');
     this.focusReprobeAt = Date.now();
-    this.refresh();
     new Notice('已切换到意群服务引擎（spaCy）');
   }
 
@@ -336,11 +339,32 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
 
   /** 切换 F3 引擎并同步状态栏 / F3 按钮提示（两者的文案都带引擎口径）。
    *  引擎未变时也照常刷新：调用方（如 detectChunkEngine）无需再各自补一次 updateStatus / updateChunkButton。
+   *
+   *  P3 一致性契约（2026-12-30）：
+   *   - 引擎真的变化 → 状态栏 / 按钮更新后必须触发画面重排，否则会出现
+   *     「状态栏：规则 / 屏幕：服务引擎切块产物」的长期不一致（真机缺陷 P3 根因）；
+   *   - 渲染链路内部切换（applyChunkTo / applyChunkByService）传 `rerender:false`，
+   *     因为该块本身会立刻按新引擎重绘，就地 refresh 会与在途渲染互相撕扯；
+   *     这类切换只置 engineDirty，由 renderAll / renderNote 收尾时补一次整篇重排。
    */
-  private setChunkEngine(engine: ChunkEngine): void {
+  private setChunkEngine(engine: ChunkEngine, opts: { rerender?: boolean } = {}): void {
+    const changed = this.chunkEngine !== engine;
     this.chunkEngine = engine;
     this.updateStatus();
     this.updateChunkButton();
+    if (!changed) return;
+    if (opts.rerender === false) {
+      this.engineDirty = true;
+      return;
+    }
+    this.refresh();
+  }
+
+  /** 收尾补排：渲染链路内部发生过引擎切换时，整篇再走一遍，让全篇产物与新引擎口径一致。 */
+  private flushEngineDirty(): void {
+    if (!this.engineDirty) return;
+    this.engineDirty = false;
+    this.refresh();
   }
 
   onunload(): void {
@@ -357,6 +381,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.chunkProvider = null;
     this.statusEl = null;
     this.chunkBtnEl = null;
+    // P3：待重排标记随之作废，避免卸载后仍有排程把已释放的容器再拉回来。
+    this.engineDirty = false;
     // D10：设置页订阅一并失效，避免卸载后仍持有回调。
     this.settingsListeners.clear();
   }
@@ -483,7 +509,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     if (this.consumeEngineReprobeSlot()) {
       const ready = await this.getChunkProvider().probe(true);
       if (ready && root.isConnected) {
-        this.setChunkEngine('service');
+        // rerender:false —— 本块紧接着就按服务引擎重绘，全篇一致性由 flushEngineDirty 收尾补排。
+        this.setChunkEngine('service', { rerender: false });
         await this.applyChunkByService(root);
         return;
       }
@@ -527,7 +554,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     // 窗口内不再重复探活时按「服务不可用」处理：降级延迟最坏不超过一个 HEALTH_PROBE_MIN_MS 窗口。
     // 降级同时记账重探时间，避免「刚降级就立刻再探一次」造成连续两次 /health。
     this.engineReprobeAt = Date.now();
-    this.setChunkEngine('rule');
+    // rerender:false —— 降级发生在本块渲染中途，全篇「服务产物 / 规则产物」混排由收尾补排统一。
+    this.setChunkEngine('rule', { rerender: false });
   }
 
   /** 失败态强制探活节流：命中窗口返回 false（本次渲染不探活），否则记账并返回 true。 */
@@ -791,6 +819,8 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.syncRoot();
     this.updateStatus();
     this.updateChunkButton();
+    // P3：渲染过程中若发生过引擎切换，收尾补一次整篇重排，收口「混排」状态。
+    this.flushEngineDirty();
   }
 
   /**
@@ -811,6 +841,7 @@ export default class EnglishReadingPlugin extends Plugin implements RdSettingsHo
     this.syncRoot();
     this.updateStatus();
     this.updateChunkButton();
+    this.flushEngineDirty();
   }
 
   /**

@@ -197,7 +197,9 @@ export class RdSettingsTab extends PluginSettingTab {
             // 守卫：命中锁定集合即回填 UI 并放弃本次改动，避免禁用态被旁路触发。
             if (lockedKeySet.has(row.key)) {
               tg.setValue(s.features[row.key]);
-              if (value) new Notice(`${FEATURE_LABEL[row.key]}不可开启：${lockedReasonMap.get(row.key) ?? ''}`);
+              // 提示唯一出口在 onFeatureChange（applyFeatureToggle 的 blocked 分支）：
+              // 此处若也弹一条，同一次点击会出现两条语义重复的提示（真机缺陷 P4）。
+              if (value) void this.onFeatureChange(row.key, value);
               return;
             }
             void this.onFeatureChange(row.key, value);
