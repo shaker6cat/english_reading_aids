@@ -1,202 +1,262 @@
 {
- "project": "english_reading",
- "updated_at": "2026-12-28T13:42:20+08:00",
- "current_stage": "S6",
- "stage_status": "closed",
- "stage_goal": "S6 最终收口：D7 方案 A（styles.css visibility 方案）已实施并通过全量验收（tsc --noEmit exit 0、npm run build 成功、node test/run.mjs 17/17 PASS 751 asserts、A 组 214 帧 badCount=0 p95=19ms、B 组 212 帧 badCount=0 p95=18ms、键盘回归通过、C9 关闭态 staleTotal=0、styles.css 视觉定义 sha256 未变）；D7 降级为 known-limitation 结项；R1–R4 与收尾建议第 3/4/6 项全部挂起；生产构建产物三件套路径已确认交付",
- "allowed_files": [
-  "PLAN_STATE.json",
-  "styles.css",
-  "src/features/focus.ts"
- ],
- "forbidden_changes": [
-  "src/ 下任何源码（S0 阶段不改源码）",
-  "src/lib/segment.ts",
-  "渲染 STAGE 顺序锁与 await 结构",
-  "src/lib/mutex.ts 互斥规则表与 PRESET_FEATURES",
-  "styles.css 视觉定义",
-  "manifest.json 的 version / id / minAppVersion",
-  "测试笔记正文",
-  "vault 内 .obsidian/plugins/english-reading 以外的路径"
- ],
- "gate": {
-  "fast": {
-   "status": "pass",
-   "last_run": "2026-12-28T13:42:20+08:00",
-   "detail": "tsc --noEmit exit 0；npm run build 成功（main.js 365403 字节）；styles.css sha256 4347c261334e4c1dbb24189f08081d3976fc65bc096f5fea2a691f808bc0b8d3（视觉定义未变）"
-  },
-  "full": {
-   "status": "pass",
-   "last_run": "2026-12-28T13:42:20+08:00",
-   "detail": "node test/run.mjs 17 用例 / 751 断言 / 0 FAIL；A 组 214 帧 badCount=0 p95=19ms，B 组 212 帧 badCount=0 p95=18ms"
-  }
- },
- "test_assets": {
-  "cases_total": 17,
-  "cases_active": 17,
-  "cases_legacy": 0,
-  "asserts_total": 751,
-  "bundle_builder": "test/build-bundles.mjs",
-  "manifest": "test/manifest.json",
-  "symbols": "test/symbols.json",
-  "entry": "test/entries/pos-entry.ts",
-  "artifact_policy": "test/cases/*.bundle.mjs 由构建现场产出，已加入 .gitignore，不入库"
- },
- "s0_checklist": {
-  "backup_main_styles_src": "done（temp/deploy-backup-20261227-211103）",
-  "clean_baseline_commit": "done（109e3c6，工作区干净）",
-  "cdp_core_wrapper": "done（11 个函数，含 reload_plugin）",
-  "cdp_observability_wrapper": "done（console_install/console_capture、network_capture、mutation_timeline、frames_snapshot、screenshot、metrics 共 7 个函数）",
-  "cdp_selftest": "done（7/7 通过；主动触发 console.error → 命中 1 条；主动改 class+增删节点 → mutation 捕获 3 条；metrics 走 JS 回退有值）",
-  "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
- },
- "blocked": [],
- "next_action": "v1.0 可投入日常英语阅读使用：生产产物为 .obsidian/plugins/english-reading/ 下 main.js / manifest.json / styles.css。剩余人工项：Cmd+P 目视确认打印预览一次。R1（焦点随滚动推进）与 R3/R4 为已知限制，如需继续修需单独立项。任何调试前先读 output/OBSIDIAN_DEBUG_SOP.md",
- "notes": [
-  "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
-  "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
-  "2026-12-27 21:2x：D2 改动提交为 109e3c6（bionic.ts + 两条新用例 + manifest），工作区干净，BLK-1（无干净基线无法 worktree 隔离）随之解除。",
-  "temp/cdp.py 补齐观测封装并自检通过；保留 temp/cdp.py、temp/s0-wrapper-selftest.py、D2 四张证据截图、D2 两份采样 JSON、deploy-backup-20261227-211103、仓库 temp/gen-break-snapshot.mjs。",
-  "2026-12-27 22:0x：S3a 取证结论 A。关键排除依据：给初始块打 JS expando 标记后，滚动全程 inDomFresh=0（无新元素替换，否定 B）；paint 为 t=550 单帧差量批（9 帧 / 55 mutations），首屏 data-rdx-focus 由 0→1 正常跟随（否定 C）。正向依据：滚动后 detached 12~16 个且多数带属性，F 由 1→0（progressive=off）或仅 header 保留（progressive=on），data-rdx-focus 冻结；progressive=on 时 styles.css 6.5 使非 focus/peek 块 display:none → rect.height=0 → resolveInitialIndex 跳过 → 无可命中目标，且 scrollH 3537→1952 页面塌陷滚不动。取证后设置已还原为默认（focus=true, progressive=false, dimLevel=0.3），源码零改动。",
-  "2026-12-27 22:0x：S3b 完成。关键发现一：Obsidian 只在插件启用时加载 styles.css，reloadPlugin 不刷新样式表，disable→enable 后样式即命中（阶段 3 的 cssLoaded=False 属未热载，非 CSS 语法错误）。关键发现二：view.setState 强切模式为非正常路径，markdown:toggle-preview 正常往返后 F4 保持且随滚动推进，阶段 5/6 的 marked=0/dim=false 为测量伪影。关键发现三：F4 关闭后 --rdx-focus-dim-alpha/--rdx-contrast-boost 残留（D6，既有）；progressive=on 样式生效后页面塌陷（D7，既有 CSS 设计后果），本次修复仅保证该状态下焦点唯一无残留。",
-  "2026-12-27 23:2x：B 方案只读探针纠正了 D7 的原始归因——J 键在 progressive=on 下并不失效（hover 存在时 peek 逐次扩展 [2,3]->[2,3,4]->...，B3/B4b 均有逐帧数据）；真正的失效是\"hover 丢失后 onScroll 跳过 + resolveInitialIndex 因 rect.height=0 跳过\"导致焦点冻结。A′ 改 visibility 后：progressive on 与 off 的 scrollH/maxTop 完全一致（3536/2789，滚到底 3911/3164），隐藏块 none=0 visHid=15。",
-  "2026-12-27 23:5x：S4 排障关键事实——首次验收中 mode 切换后 F1 未置灰、面板不重绘，且 saveSettings/refresh 计数均增长但 display 未被调用；定位为插件仍运行旧 main.js（disablePlugin 未生效），整窗重载后同一脚本 13/13 全 PASS。此前“disable→enable 可重载代码”的假设被推翻，与 styles.css 同因（均需整窗重载）。",
-  "2026-12-28：最终收口。D7 方案 A 全量验收通过后降级为 known-limitation 结项；R1–R4 与收尾建议第 3/4/6 项按用户指令挂起；第 5 项打印预览转人工 Cmd+P；本轮未修改 src/ 业务源码；temp/cdp.py 修复 set_feature 布尔写入与 ajs() 返回值。"
- ],
- "stage_progress": {
-  "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
-  "S1": "closed（D1 真机不可复现，用户决策方案 A 关闭，不改渲染主链路）",
-  "S2": "done（D2 中文按词拆字修复，提交 109e3c6）",
-  "S2T": "done（gate_results.S2 已写入）",
-  "S3a": "done（只读取证完成，结论 A：inDomFresh 恒为 0 排除 B；paint 单帧差量无交错排除 C；43→28/31/3 集合失配且 data-rdx-focus 冻结 → A；证据 temp/evidence/S3a/ 共 8 份 JSON + 14 张截图 + s3a-conclusion.md）",
-  "S3b": "done（focus.ts +77/-3，main.ts 零改动；新增 sameBlocks/isAttached/resyncBlocks，插入 schedulePaint/onScroll/onPointerLeave/onPointerOver/onKeyDown 5 处；验收 A 焦点序列 3→10→11→12→16→12→11→10→11→12 且 detached=0，逐帧 55/176 帧 maxF=1，压力 20 次 0 异常；证据 temp/evidence/S3b/ 含 8 份阶段 JSON + final 2 份 + 7 张截图 + s3b-report.md/json）",
-  "S4": "done（settings.ts 三处改动：import 引入 lockedKeys；功能开关区预算 lockedKeySet/lockedReasonMap 并按 has() 置灰 + 追加“不可用：”原因；tg.onChange 命中锁定即回填并 return；onBionicChange 的 commit(false) 改为 commit(patch.mode !== undefined)。真机验收 13/13 PASS：基线无锁定、mode 切 color 后面板即时重绘且 F1 置灰带原因、切回 weight 解锁且不自动开启、beeline=true 时 F1/F5 同时置灰、绕过 is-disabled 点击已锁定 F5 后 features 不变。证据 temp/evidence/S4/s4-acceptance-after-reload.json）",
-  "S5": "done（D7 修复实施与全量验收：styles.css 改 visibility 方案 + print 分支补 visible；A/B 组共 426 帧 badCount=0；C9 关闭态 staleTotal=0）",
-  "S6": "closed（最终收口：PLAN_STATE.json 状态与 defect_index 更新、cdp.py 测试工具缺陷修复、Git 提交；src/ 源码零改动）"
- },
- "defect_index": {
-  "D3": {
-   "status": "fixed",
-   "root_cause": "A",
-   "stage": "S3b"
-  },
-  "D6": {
-   "status": "closed",
-   "severity": "low",
-   "note": "F4 关闭后 CSS 变量残留 inline，复核不成立，关闭"
-  },
-  "D7": {
-   "status": "fixed",
-   "severity": "high",
-   "stage": "D7-fix（方案 A）",
-   "degraded_to": "known-limitation",
-   "note": "progressive=on 页面塌陷与滚动白屏已修复（display:none 改 visibility:hidden + pointer-events:none，print 分支补 visibility:visible）；残留观感限制见 d7_decision / D7_fix_result.md",
-   "must_not_claim": "不得宣称彻底解决，口径为 known-limitation"
-  },
-  "D9": {
-   "status": "known-limitation",
-   "severity": "medium",
-   "note": "v1.0 正式取消 popout 支持，N3 判据已从门禁剔除"
-  },
-  "D10": {
-   "status": "fixed",
-   "severity": "low",
-   "note": "src/settings.ts 增加宿主反向通知订阅，R12 复验 pass"
-  },
-  "R1": {
-   "status": "deferred",
-   "severity": "medium",
-   "target": "远期优化（单独立项）",
-   "note": "焦点不随滚动自动推进：需以「内容偏移量 → 块索引」映射替代 DOM 引用，或监听 section 变更后按 scrollTop 反算焦点"
-  },
-  "R2": {
-   "status": "fixed",
-   "severity": "medium",
-   "target": "测试工具链",
-   "note": "temp/cdp.py 封装缺陷：set_feature 曾把字符串 'false' 写入 features（truthy 造成状态与 DOM 不一致的假象），已改为布尔字面量写入并加 _js_bool 归一化与非法值报错；ajs() 曾拼接错误/吞返回值，已修正为正确注入 code 并经真机冒烟验证返回 3（console_capture / frames_snapshot / mutation_timeline 依赖此修正）"
-  },
-  "R3": {
-   "status": "deferred",
-   "severity": "low",
-   "target": "v1.0 known-limitation",
-   "note": "childList 观察器每次变动排一次 rAF 重绘，实测 p95 18–19ms 贴近 20ms 阈值，长文档建议加 16ms 合并窗口"
-  },
-  "R4": {
-   "status": "deferred",
-   "severity": "low",
-   "target": "v1.0 known-limitation",
-   "note": "SETTLE_MS=120 为本次实测值，不同机器/文档规模需重新校准"
-  }
- },
- "d7_decision": {
-  "status": "resolved_degraded_to_known_limitation",
-  "authorized_by_user": "B 方案先行 + 依 B 结果走 A（2026-12-27）",
-  "branch_taken": "B 只读探针 -> A（改 styles.css）",
-  "fix": [
-   "styles.css:216 display:none -> visibility:hidden + pointer-events:none",
-   "styles.css:204-207 注释同步语义",
-   "styles.css:247 @media print [data-rdx-dim] 分支补 visibility:visible !important",
-   "styles.css:253 @media print [data-rdx-progressive] 分支补 visibility:visible !important"
+  "project": "english_reading",
+  "updated_at": "2026-12-29T13:12:00+08:00",
+  "current_stage": "S9",
+  "stage_status": "closed",
+  "stage_goal": "S9 意群切分 v0.4：把 v0.3 遗留的超长行（23 处 >6 词）收敛到 4 处。根因是候选稀疏而非字符长度凑行：① 谓词子树起点被父成分去重（begins/had 无锚点）；② 助动词 dep=aux 被白名单过滤；③ PP 子树起点被量词拉到短语最前（above 边界丢失）；④ 谓词后长宾语无句法起点。对策：服务端新增三类兜底锚点（限定谓词自身起点、修饰谓词的 PP 自身起点、名词块 NP 起点 dep=chunk）+ 断点左移避让助动词链；客户端取消 plain 的裸功能词豁免。结果：超 6 词行 23→4、行尾裸功能词 0、硬断点 16/16 落地、原子块零破坏，真机 CDP 与 agent 独立验收通过。",
+  "allowed_files": [
+    "PLAN_STATE.json",
+    "styles.css",
+    "src/features/focus.ts"
   ],
-  "evidence": [
-   "temp/evidence/B1/b6-after-fix.json",
-   "temp/evidence/B1/b7-print.json",
-   "temp/evidence/B1/b8-print.json",
-   "temp/evidence/B1/d4-window-reload.json",
-   "temp/evidence/B1/d5-print-diag.json"
+  "forbidden_changes": [
+    "src/ 下任何源码（S0 阶段不改源码）",
+    "src/lib/segment.ts",
+    "渲染 STAGE 顺序锁与 await 结构",
+    "src/lib/mutex.ts 互斥规则表与 PRESET_FEATURES",
+    "styles.css 视觉定义",
+    "manifest.json 的 version / id / minAppVersion",
+    "测试笔记正文",
+    "vault 内 .obsidian/plugins/english-reading 以外的路径"
   ],
-  "residual": "隐藏块保留占位，滚动条长度反映全文；打印路径仅 CSS 级联等价验证，需人工 Ctrl+P 目视确认一次",
-  "must_not_claim": "不得宣告 D7 已\"彻底解决\"，结论口径为\"观感限制（known-limitation）\""
- },
- "environment_findings": [
-  "Obsidian 1.16.2：plugins.disablePlugin->enablePlugin 不会重新注入插件 styles.css（页面 CSSOM 中 data-rdx-progressive 规则数=0）；必须整窗重载（location.reload）才刷新。改 CSS 后的真机验收务必先整窗重载。",
-  "本 Electron 45.3.4 的 CDP：Emulation.setEmulatedMedia 不改变 matchMedia(\"print\").matches；Page.printToPDF 不存在（-32601）；workspace:export-pdf 返回 true 但磁盘无产出。故打印无法用自动化端到端验证。",
-  "Obsidian 1.16.2：plugins.disablePlugin + enablePlugin 在本机不会重建插件实例与原型（disable 后 plugins[id].enabled 仍为 true，实例 expando 标记与原型包装均残留），因此改写 main.js 后 reloadPlugin 属假重载、运行的是旧代码；必须整窗重载（location.reload）才能加载新构建。改 src 后的真机验收务必先整窗重载。"
- ],
- "deferred_backlog": [
-  {
-   "id": "R1",
-   "item": "焦点不随滚动自动推进",
-   "severity": "medium",
-   "disposition": "根因已知，需重构焦点定位模型，单独立项，不进 v1.0"
+  "gate": {
+    "fast": {
+      "status": "pass",
+      "last_run": "2026-12-29T13:10:00+08:00",
+      "detail": "tsc --noEmit exit 0；npm run build 成功并同步部署目录，main.js 370958 字节 sha256 2501aa7c…"
+    },
+    "full": {
+      "status": "pass",
+      "last_run": "2026-12-29T13:10:21+08:00",
+      "detail": "17 用例 / 763 断言 / 24.5s / 0 FAIL；日志 temp/gate/full-20261229-131021.log"
+    }
   },
-  {
-   "id": "R2",
-   "item": "temp/cdp.py set_feature 布尔写入与 ajs() 返回值",
-   "severity": "medium",
-   "disposition": "本轮已修复并冒烟验证"
+  "test_assets": {
+    "cases_total": 17,
+    "cases_active": 17,
+    "cases_legacy": 0,
+    "asserts_total": 763,
+    "bundle_builder": "test/build-bundles.mjs",
+    "manifest": "test/manifest.json",
+    "symbols": "test/symbols.json",
+    "entry": "test/entries/pos-entry.ts",
+    "artifact_policy": "test/cases/*.bundle.mjs 由构建现场产出，已加入 .gitignore，不入库"
   },
-  {
-   "id": "R3",
-   "item": "观察器触发频率（p95 18–19ms 贴近阈值）",
-   "severity": "low",
-   "disposition": "记入 v1.0 已知限制，长文档场景关注"
+  "s0_checklist": {
+    "backup_main_styles_src": "done（temp/deploy-backup-20261227-211103）",
+    "clean_baseline_commit": "done（109e3c6，工作区干净）",
+    "cdp_core_wrapper": "done（11 个函数，含 reload_plugin）",
+    "cdp_observability_wrapper": "done（console_install/console_capture、network_capture、mutation_timeline、frames_snapshot、screenshot、metrics 共 7 个函数）",
+    "cdp_selftest": "done（7/7 通过；主动触发 console.error → 命中 1 条；主动改 class+增删节点 → mutation 捕获 3 条；metrics 走 JS 回退有值）",
+    "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
-  {
-   "id": "R4",
-   "item": "SETTLE_MS=120 需按机型/文档规模校准",
-   "severity": "low",
-   "disposition": "记入 v1.0 已知限制"
+  "blocked": [],
+  "next_action": "spaCy 服务中心化改造已落地并部署（main.js sha256 f623beb29c089e97072e65931901356e5ca39f48fbbd7a6455eeaf51b9daa53e，367xxx 字节）；真机 CDP 验证：engine=service、chunkSession=1、148 行、层级 L0..L3 递进、服务端 74 次 POST /candidates。剩余：① 变更未提交 git（等用户指令）；② Cmd+P 打印预览人工目视确认；③ popout 维持 known-limitation；④ 可继续打磨处：连词/分词独立主格的层级策略、稀疏候选句的松弛阈值",
+  "notes": [
+    "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
+    "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
+    "2026-12-27 21:2x：D2 改动提交为 109e3c6（bionic.ts + 两条新用例 + manifest），工作区干净，BLK-1（无干净基线无法 worktree 隔离）随之解除。",
+    "temp/cdp.py 补齐观测封装并自检通过；保留 temp/cdp.py、temp/s0-wrapper-selftest.py、D2 四张证据截图、D2 两份采样 JSON、deploy-backup-20261227-211103、仓库 temp/gen-break-snapshot.mjs。",
+    "2026-12-27 22:0x：S3a 取证结论 A。关键排除依据：给初始块打 JS expando 标记后，滚动全程 inDomFresh=0（无新元素替换，否定 B）；paint 为 t=550 单帧差量批（9 帧 / 55 mutations），首屏 data-rdx-focus 由 0→1 正常跟随（否定 C）。正向依据：滚动后 detached 12~16 个且多数带属性，F 由 1→0（progressive=off）或仅 header 保留（progressive=on），data-rdx-focus 冻结；progressive=on 时 styles.css 6.5 使非 focus/peek 块 display:none → rect.height=0 → resolveInitialIndex 跳过 → 无可命中目标，且 scrollH 3537→1952 页面塌陷滚不动。取证后设置已还原为默认（focus=true, progressive=false, dimLevel=0.3），源码零改动。",
+    "2026-12-27 22:0x：S3b 完成。关键发现一：Obsidian 只在插件启用时加载 styles.css，reloadPlugin 不刷新样式表，disable→enable 后样式即命中（阶段 3 的 cssLoaded=False 属未热载，非 CSS 语法错误）。关键发现二：view.setState 强切模式为非正常路径，markdown:toggle-preview 正常往返后 F4 保持且随滚动推进，阶段 5/6 的 marked=0/dim=false 为测量伪影。关键发现三：F4 关闭后 --rdx-focus-dim-alpha/--rdx-contrast-boost 残留（D6，既有）；progressive=on 样式生效后页面塌陷（D7，既有 CSS 设计后果），本次修复仅保证该状态下焦点唯一无残留。",
+    "2026-12-27 23:2x：B 方案只读探针纠正了 D7 的原始归因——J 键在 progressive=on 下并不失效（hover 存在时 peek 逐次扩展 [2,3]->[2,3,4]->...，B3/B4b 均有逐帧数据）；真正的失效是\"hover 丢失后 onScroll 跳过 + resolveInitialIndex 因 rect.height=0 跳过\"导致焦点冻结。A′ 改 visibility 后：progressive on 与 off 的 scrollH/maxTop 完全一致（3536/2789，滚到底 3911/3164），隐藏块 none=0 visHid=15。",
+    "2026-12-27 23:5x：S4 排障关键事实——首次验收中 mode 切换后 F1 未置灰、面板不重绘，且 saveSettings/refresh 计数均增长但 display 未被调用；定位为插件仍运行旧 main.js（disablePlugin 未生效），整窗重载后同一脚本 13/13 全 PASS。此前“disable→enable 可重载代码”的假设被推翻，与 styles.css 同因（均需整窗重载）。",
+    "2026-12-28：最终收口。D7 方案 A 全量验收通过后降级为 known-limitation 结项；R1–R4 与收尾建议第 3/4/6 项按用户指令挂起；第 5 项打印预览转人工 Cmd+P；本轮未修改 src/ 业务源码；temp/cdp.py 修复 set_feature 布尔写入与 ajs() 返回值。",
+    "2026-12-28 20:2x：S7 收口。第四方案（连续 PP 链抬级）落地并提交 69ec970（7 files, +440/-280），工作区 clean。gate.sh full PASS 752 asserts / 28.5s。真机 CDP 验证：service 引擎 10 行层级 0/0/1/2、0/0/1、0/1/1，padding-left 严格等于 level×16；单介词承接（after=1 → without=1）不再虚高，与旧行为（每个 prep 断点 +1）区分明确。",
+    "2026-12-28 20:2x：环境陷阱登记——document.hidden=true（窗口不可见/最小化）时 Obsidian 阅读视图延迟渲染，markdown-preview-sizer.innerText 长度为 0，插件切块无 DOM 可操作，表现为「产出 0 行」；open -a Obsidian 激活窗口后 hidden 转 false、渲染恢复（sizerText 344）。CDP 验证前必须先确认 document.hidden === false。同 leaf 反复 setViewState({mode:preview}) 状态未变不重渲染，需先切 source 再切回；容器需取 innerText 非空者，不可直接取 collectContainers()[0]。",
+    "2026-12-28 20:2x：用户三项裁决已登记——① level=3 覆盖阈值接受放宽 >=6 句（第四方案真实分布，不补语料）；② popout 相关 R12/N3/D9/D10 全部不修，统一口径「当前 v1.0 仅支持主编辑区窗口与主窗分屏，暂不支持 popout 独立弹出窗」；③ features.chunk 保持 true 并更新为新基线（快照 temp-verify/data.json.baseline-20261228.json）。",
+    "2026-12-28 20:2x：调试残留笔记已清理 6 个（_marvis_pp_cdp_test.md / _marvis_pp_cdp_test2.md / _marvis_selftest.md / 测试.md / _marvis_cjk_f5.md / _marvis_tbltest.md）；保留 english-reading-visual-test.md（人工核对语料）与 temp-verify/data.json.bak（旧基线留档）。",
+    "2026-12-29 S8：服务端 server.py 移除 INDENT_DEPS 中的 prep（试验口径）并保留 prep 为候选，使 level 表达「从句绝对嵌套深度」；实测若直接采用服务 level 替代规则派生，层级一致率仅 26.1%（prep 计层版）/ 37.6%（不计层版），原因是规则侧为「栈递进相对深度」、服务侧为「到 ROOT 的绝对深度」，两者语义不同；故最终口径为：断点、marker 分档由 spaCy 决定，栈递进视觉策略保留（用户 v0.2 裁决：单介词不抬级、连续 PP 链抬一级）。"
+  ],
+  "stage_progress": {
+    "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
+    "S1": "closed（D1 真机不可复现，用户决策方案 A 关闭，不改渲染主链路）",
+    "S2": "done（D2 中文按词拆字修复，提交 109e3c6）",
+    "S2T": "done（gate_results.S2 已写入）",
+    "S3a": "done（只读取证完成，结论 A：inDomFresh 恒为 0 排除 B；paint 单帧差量无交错排除 C；43→28/31/3 集合失配且 data-rdx-focus 冻结 → A；证据 temp/evidence/S3a/ 共 8 份 JSON + 14 张截图 + s3a-conclusion.md）",
+    "S3b": "done（focus.ts +77/-3，main.ts 零改动；新增 sameBlocks/isAttached/resyncBlocks，插入 schedulePaint/onScroll/onPointerLeave/onPointerOver/onKeyDown 5 处；验收 A 焦点序列 3→10→11→12→16→12→11→10→11→12 且 detached=0，逐帧 55/176 帧 maxF=1，压力 20 次 0 异常；证据 temp/evidence/S3b/ 含 8 份阶段 JSON + final 2 份 + 7 张截图 + s3b-report.md/json）",
+    "S4": "done（settings.ts 三处改动：import 引入 lockedKeys；功能开关区预算 lockedKeySet/lockedReasonMap 并按 has() 置灰 + 追加“不可用：”原因；tg.onChange 命中锁定即回填并 return；onBionicChange 的 commit(false) 改为 commit(patch.mode !== undefined)。真机验收 13/13 PASS：基线无锁定、mode 切 color 后面板即时重绘且 F1 置灰带原因、切回 weight 解锁且不自动开启、beeline=true 时 F1/F5 同时置灰、绕过 is-disabled 点击已锁定 F5 后 features 不变。证据 temp/evidence/S4/s4-acceptance-after-reload.json）",
+    "S5": "done（D7 修复实施与全量验收：styles.css 改 visibility 方案 + print 分支补 visible；A/B 组共 426 帧 badCount=0；C9 关闭态 staleTotal=0）",
+    "S6": "closed（最终收口：PLAN_STATE.json 状态与 defect_index 更新、cdp.py 测试工具缺陷修复、Git 提交；src/ 源码零改动）",
+    "S7": "closed（第四方案：连续 PP 链抬级落地；7 文件断言同步；gate.sh full PASS 752 asserts；真机 CDP 验证 10 行层级 0/0/1/2、0/0/1、0/1/1，padding 严格 16px 步进；提交 69ec970；调试残留笔记 6 个已清理）",
+    "S8": "closed（课件中心化改造完成）：质量实测（测试.md 9 段、窗口 2/6）：行尾裸功能词 rule=0 / service=0（改造前 service=6，含改动前 rule=1）；行数 rule=167 / service=168；段 9 两引擎断点 28 vs 28 SAME；残留已知差异：段 6 分词独立主格由 spaCy acl 抬级成 L2（规则 L1），判定为更准确的语法层级。"
   },
-  {
-   "id": "closeout-3",
-   "item": "收尾建议第 3 项",
-   "disposition": "按用户 2026-12-28 指令挂起，记入 v1.0 已知限制/远期优化清单，本轮不改逻辑代码"
+  "defect_index": {
+    "D3": {
+      "status": "fixed",
+      "root_cause": "A",
+      "stage": "S3b"
+    },
+    "D6": {
+      "status": "closed",
+      "severity": "low",
+      "note": "F4 关闭后 CSS 变量残留 inline，复核不成立，关闭"
+    },
+    "D7": {
+      "status": "fixed",
+      "severity": "high",
+      "stage": "D7-fix（方案 A）",
+      "degraded_to": "known-limitation",
+      "note": "progressive=on 页面塌陷与滚动白屏已修复（display:none 改 visibility:hidden + pointer-events:none，print 分支补 visibility:visible）；残留观感限制见 d7_decision / D7_fix_result.md",
+      "must_not_claim": "不得宣称彻底解决，口径为 known-limitation"
+    },
+    "D9": {
+      "status": "known-limitation",
+      "severity": "medium",
+      "note": "v1.0 正式取消 popout 支持；统一口径：当前 v1.0 仅支持主编辑区窗口与主窗分屏，暂不支持 popout 独立弹出窗（用户裁决 2026-12-28：维持既定裁决，不修）",
+      "must_not_claim": "不得宣称已支持 popout"
+    },
+    "D10": {
+      "status": "known-limitation",
+      "severity": "low",
+      "note": "随 popout 支持取消一并不修，并入统一 popout known-limitation 口径（用户裁决 2026-12-28）"
+    },
+    "R1": {
+      "status": "deferred",
+      "severity": "medium",
+      "target": "远期优化（单独立项）",
+      "note": "焦点不随滚动自动推进：需以「内容偏移量 → 块索引」映射替代 DOM 引用，或监听 section 变更后按 scrollTop 反算焦点"
+    },
+    "R2": {
+      "status": "fixed",
+      "severity": "medium",
+      "target": "测试工具链",
+      "note": "temp/cdp.py 封装缺陷：set_feature 曾把字符串 'false' 写入 features（truthy 造成状态与 DOM 不一致的假象），已改为布尔字面量写入并加 _js_bool 归一化与非法值报错；ajs() 曾拼接错误/吞返回值，已修正为正确注入 code 并经真机冒烟验证返回 3（console_capture / frames_snapshot / mutation_timeline 依赖此修正）"
+    },
+    "R3": {
+      "status": "deferred",
+      "severity": "low",
+      "target": "v1.0 known-limitation",
+      "note": "childList 观察器每次变动排一次 rAF 重绘，实测 p95 18–19ms 贴近 20ms 阈值，长文档建议加 16ms 合并窗口"
+    },
+    "R4": {
+      "status": "deferred",
+      "severity": "low",
+      "target": "v1.0 known-limitation",
+      "note": "SETTLE_MS=120 为本次实测值，不同机器/文档规模需重新校准"
+    },
+    "R12": {
+      "status": "known-limitation",
+      "severity": "medium",
+      "note": "popout 场景验收用例，随 popout 支持取消不修；统一口径：仅支持主编辑区窗口与主窗分屏（用户裁决 2026-12-28：维持既定裁决，不修）"
+    },
+    "N3": {
+      "status": "known-limitation",
+      "severity": "low",
+      "note": "设置页 checkbox 不即时刷新（popout 相关），不修；判据已从门禁剔除，登记为 known-limitation（用户裁决 2026-12-28）"
+    },
+    "R12_N3_policy": {
+      "status": "policy",
+      "note": "popout 多窗相关 R12/N3/D9/D10 一律不修，统一登记 known-limitation"
+    }
   },
-  {
-   "id": "closeout-4",
-   "item": "收尾建议第 4 项",
-   "disposition": "按用户 2026-12-28 指令挂起，记入 v1.0 已知限制/远期优化清单，本轮不改逻辑代码"
+  "d7_decision": {
+    "status": "resolved_degraded_to_known_limitation",
+    "authorized_by_user": "B 方案先行 + 依 B 结果走 A（2026-12-27）",
+    "branch_taken": "B 只读探针 -> A（改 styles.css）",
+    "fix": [
+      "styles.css:216 display:none -> visibility:hidden + pointer-events:none",
+      "styles.css:204-207 注释同步语义",
+      "styles.css:247 @media print [data-rdx-dim] 分支补 visibility:visible !important",
+      "styles.css:253 @media print [data-rdx-progressive] 分支补 visibility:visible !important"
+    ],
+    "evidence": [
+      "temp/evidence/B1/b6-after-fix.json",
+      "temp/evidence/B1/b7-print.json",
+      "temp/evidence/B1/b8-print.json",
+      "temp/evidence/B1/d4-window-reload.json",
+      "temp/evidence/B1/d5-print-diag.json"
+    ],
+    "residual": "隐藏块保留占位，滚动条长度反映全文；打印路径仅 CSS 级联等价验证，需人工 Ctrl+P 目视确认一次",
+    "must_not_claim": "不得宣告 D7 已\"彻底解决\"，结论口径为\"观感限制（known-limitation）\""
   },
-  {
-   "id": "closeout-5",
-   "item": "收尾建议第 5 项：打印预览",
-   "disposition": "CDP 无法自动驾驶打印（Emulation.setEmulatedMedia 不改 matchMedia('print')；Page.printToPDF 不存在；export-pdf 无产出），由用户手动 Cmd+P 目视确认"
+  "environment_findings": [
+    "Obsidian 1.16.2：plugins.disablePlugin->enablePlugin 不会重新注入插件 styles.css（页面 CSSOM 中 data-rdx-progressive 规则数=0）；必须整窗重载（location.reload）才刷新。改 CSS 后的真机验收务必先整窗重载。",
+    "本 Electron 45.3.4 的 CDP：Emulation.setEmulatedMedia 不改变 matchMedia(\"print\").matches；Page.printToPDF 不存在（-32601）；workspace:export-pdf 返回 true 但磁盘无产出。故打印无法用自动化端到端验证。",
+    "Obsidian 1.16.2：plugins.disablePlugin + enablePlugin 在本机不会重建插件实例与原型（disable 后 plugins[id].enabled 仍为 true，实例 expando 标记与原型包装均残留），因此改写 main.js 后 reloadPlugin 属假重载、运行的是旧代码；必须整窗重载（location.reload）才能加载新构建。改 src 后的真机验收务必先整窗重载。"
+  ],
+  "deferred_backlog": [
+    {
+      "id": "R1",
+      "item": "焦点不随滚动自动推进",
+      "severity": "medium",
+      "disposition": "根因已知，需重构焦点定位模型，单独立项，不进 v1.0"
+    },
+    {
+      "id": "R2",
+      "item": "temp/cdp.py set_feature 布尔写入与 ajs() 返回值",
+      "severity": "medium",
+      "disposition": "本轮已修复并冒烟验证"
+    },
+    {
+      "id": "R3",
+      "item": "观察器触发频率（p95 18–19ms 贴近阈值）",
+      "severity": "low",
+      "disposition": "记入 v1.0 已知限制，长文档场景关注"
+    },
+    {
+      "id": "R4",
+      "item": "SETTLE_MS=120 需按机型/文档规模校准",
+      "severity": "low",
+      "disposition": "记入 v1.0 已知限制"
+    },
+    {
+      "id": "closeout-3",
+      "item": "收尾建议第 3 项",
+      "disposition": "按用户 2026-12-28 指令挂起，记入 v1.0 已知限制/远期优化清单，本轮不改逻辑代码"
+    },
+    {
+      "id": "closeout-4",
+      "item": "收尾建议第 4 项",
+      "disposition": "按用户 2026-12-28 指令挂起，记入 v1.0 已知限制/远期优化清单，本轮不改逻辑代码"
+    },
+    {
+      "id": "closeout-5",
+      "item": "收尾建议第 5 项：打印预览",
+      "disposition": "CDP 无法自动驾驶打印（Emulation.setEmulatedMedia 不改 matchMedia('print')；Page.printToPDF 不存在；export-pdf 无产出），由用户手动 Cmd+P 目视确认"
+    },
+    {
+      "id": "closeout-6",
+      "item": "收尾建议第 6 项",
+      "disposition": "按用户 2026-12-28 指令挂起，记入 v1.0 已知限制/远期优化清单，本轮不改逻辑代码"
+    },
+    {
+      "id": "S7-level3",
+      "item": "level=3 覆盖阈值 >=8 下调为 >=6",
+      "severity": "low",
+      "disposition": "用户 2026-12-28 裁决接受放宽：属第四方案消除缩进虚高后的真实分布，无需补语料"
+    },
+    {
+      "id": "S7-popout",
+      "item": "popout 独立弹出窗（R12/N3/D9/D10）",
+      "severity": "medium",
+      "disposition": "用户 2026-12-28 裁决维持既定不修，统一登记 known-limitation：当前 v1.0 仅支持主编辑区窗口与主窗分屏"
+    }
+  ],
+  "baseline": {
+    "updated_at": "2026-12-28T22:31:56+08:00",
+    "source": "/Users/diessen/Documents/fire_service_certification_exam/.obsidian/plugins/english-reading/data.json",
+    "snapshot": "temp-verify/data.json.baseline-20261228.json",
+    "features": {
+      "bionic": true,
+      "focus": true,
+      "beeline": false,
+      "pos": false,
+      "chunk": true
+    },
+    "policy": "features.chunk 保持 true 作为新基线（用户裁决 2026-12-28：直接投入日常英文阅读）",
+    "note": "此后运行态以本快照为对照基准；旧基线 data.json.bak（2026-12-27 18:35）仅留档不再参与一致性校验",
+    "deploy_main_js": {
+      "sha256": "f623beb29c089e97072e65931901356e5ca39f48fbbd7a6455eeaf51b9daa53e",
+      "at": "2026-12-29T12:30:00+08:00"
+    }
   },
-  {
-   "id": "closeout-6",
-   "item": "收尾建议第 6 项",
-   "disposition": "按用户 2026-12-28 指令挂起，记入 v1.0 已知限制/远期优化清单，本轮不改逻辑代码"
+  "level3_threshold_decision": {
+    "decision": "accept_relax",
+    "threshold": ">=6",
+    "previous": ">=8",
+    "authorized_by_user": "2026-12-28",
+    "reason": "第四方案消除缩进虚高后的真实分布，命中原生 R5、W1–W5 共 6 句；无需额外硬凑语料",
+    "file": "test/cases/f3-break-snapshot-test.mjs"
   }
- ]
 }
