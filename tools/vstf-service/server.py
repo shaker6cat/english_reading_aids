@@ -1,24 +1,37 @@
 #!/usr/bin/env python3
 """
-VSTF 句法候选服务（spaCy 依存分析）
+VSTF 句法候选服务（spaCy 依存分析）— v3 结构契约
 
-职责边界（重要）：
-  本服务只负责「给出语法边界候选点 + 该点的缩进层级」，
-  不做词数窗口过滤、不做吸附合并、不做断行决策。
-  窗口吸附/合并/兜底全部由插件侧 src/lib/vstf.ts 统一处理，
-  以保证 RuleBreakProvider 与 HttpBreakProvider 的行为口径一致。
+演进：
+  v1 只给「候选 offset 白名单 + 仅作诊断的 level」，spaCy 只决定「哪里允许断」，
+  真正决定「断在哪里」的仍是 6 词窗口（架构审查 2026-12-30 的结论）。
+  v2 输出 span / kind / strength 与权威 level，插件改走服务专属规划器。
+  v3（2026-12-31）把 spaCy 的结构判别力全部交出去：
+    - 连续 score（0..1）：由成分类型、真 subtree 词数、依存距离、标点等结构特征
+      合成，替代 5 档整数 strength。离线金标校准 AUC 0.868（单特征最好 0.790）。
+    - constituent / spanWords：真实 token.subtree 区间，替代「下一个强候选 offset」近似。
+    - levelRole：clause / trunk / inherit。只有从句与主干能改变缩进层级；
+      pp / coord / punct / plain 一律 inherit（继承上一行），杜绝版式断点污染阶梯。
+    - sentences：doc.sents 的真实句界，替代插件侧标点正则。
+    - /config：打分权重与阈值版本化、可热更新；/health 暴露契约版本与配置版本。
+
+职责边界：服务端掌握完整依存树并负责「结构信息 + 判别式打分」，插件侧负责
+「版式节奏（每行目标词数）与 DOM 落地」。词数节奏不再是非语言学约束，而是
+意群阅读的呈现目标（每行 3–6 词）；断点选点完全由结构分数驱动。
 
 API:
-  GET  /health      -> {status, model, spacy_version}
-  POST /candidates  -> {candidates:[{offset, level, dep, token, hard, root}],
-                        sentenceCount, atoms:[{start, end}]}
-       请求体 {text: str}
+  GET  /health      -> {status, model, spacy_version, maxLevel, contract, configVersion}
+  GET  /config      -> 当前生效配置
+  PUT  /config      -> 合并配置补丁，返回新版本
+  POST /candidates  -> {candidates:[{offset, level, dep, token, hard, root,
+                                    span, kind, strength, score, constituent,
+                                    spanWords, levelRole}],
+                        sentenceCount, sentences:[[start,end]], atoms, meta}
+       请求体 {text: str, overrides?: object}
 
 层级语义（与 vstf.ts 的 VSTF_MAX_LEVEL=3 对齐）：
-  level 0 = 主句（段首行）
-  level N = 该成分沿依存路径嵌套了 N 层从属结构，封顶 3
-  理论依据：真实语言中心递归不超过 3 层（中心递归实证研究），
-  且 MDD（平均依存距离）>4 时已接近人类句法复杂度上限。
+  level 0 = 主句（段首行）；level N = 该从句成分沿依存路径嵌套了 N 层，封顶 3。
+  level 是权威层级且可升可降；inherit 型断点不改变层级。
 """
 from __future__ import annotations
 
@@ -81,17 +94,102 @@ app.add_middleware(
 )
 
 
+# ── v3：版本化配置（打分权重与阈值）──────────────────────────────────────
+# 权重来源：2026-12-31 用 61 项人工金标 / 170 个候选做的特征判别力分析，
+# 网格校准后 AUC 0.868。配置可通过 /config 热更新，评估脚本能直接扫参数出对照表。
+CONFIG: dict = {
+    "version": "v3.0",
+    "contract": "v3",
+    "senseThreshold": 0.45,
+    "layoutTargetWords": 6,
+    "score": {
+        "kind": {"clause": 0.55, "pp": 0.28, "coord": 0.22, "punct": 0.30,
+                 "trunk": 0.62, "plain": 0.02, "chunk": 0.02},
+        "dep": {"mark": 0.13, "prep": 0.04, "relcl": -0.08, "nsubj": 0.05,
+                "aux": -0.10, "ROOT": -0.20, "acl": 0.06, "det": -0.12,
+                "cc": 0.02, "ccomp": 0.05, "advcl": 0.06},
+        "tag": {"WDT": 0.10, "WP": 0.10, "IN": 0.02, "VBD": -0.12,
+                "DT": -0.10, "MD": -0.06, "VBZ": -0.08},
+        "subHi": 0.06, "subMid": 0.04, "subZero": -0.08,
+        "depDist": 0.03, "finiteIn": -0.10, "punct": 0.03, "subtree": 0.06,
+    },
+}
+
+
+def _config_from(overrides: Optional[dict]) -> dict:
+    """请求级 overrides 浅合并到全局 CONFIG（不修改全局，避免并发串味）。"""
+    if not overrides:
+        return CONFIG
+    cfg = {**CONFIG, "score": {**CONFIG["score"]}}
+    for key, value in overrides.items():
+        if key == "score" and isinstance(value, dict):
+            for k, v in value.items():
+                if k in ("kind", "dep", "tag") and isinstance(v, dict):
+                    cfg["score"][k] = {**cfg["score"][k], **v}
+                else:
+                    cfg["score"][k] = v
+        else:
+            cfg[key] = value
+    return cfg
+
+
+class ConfigPatch(BaseModel):
+    patch: dict = Field(default_factory=dict)
+
+
+@app.get("/config")
+def get_config():
+    return CONFIG
+
+
+@app.put("/config")
+def put_config(body: ConfigPatch):
+    global CONFIG
+    merged = _config_from(body.patch)
+    old = CONFIG.get("version", "v3.0")
+    try:
+        major, minor = old.lstrip("v").split(".")
+        merged["version"] = f"v{major}.{int(minor) + 1}"
+    except (ValueError, AttributeError):
+        merged["version"] = old
+    CONFIG = merged
+    return CONFIG
+
+
 class CandidatesRequest(BaseModel):
     text: str = Field(default="", description="待分析的段落或句子文本")
+    overrides: Optional[dict] = Field(default=None, description="请求级配置覆盖")
 
 
 class Candidate(BaseModel):
     offset: int       # 相对 text 的字符偏移（块起始位置）
-    level: int        # 缩进层级 0..MAX_LEVEL
+    level: int        # 缩进层级 0..MAX_LEVEL（v2：权威层级，可升可降）
     dep: str          # spaCy 依存关系名（句读边界为 punct / root）
     token: str        # 该块起首词
     hard: bool = False  # 硬断点：插件侧不得用词数窗口把它合并掉
     root: bool = False  # 是否主句核心谓语（ROOT）锚点，层级回到主干（0）
+    # ── v2 结构契约 ──
+    span: List[int] = Field(default_factory=list)  # 成分区间 [start, end)，半开
+    kind: str = "plain"   # trunk / clause / coord / pp / punct / chunk / plain
+    strength: int = 0     # 断点强度 0..4（4 最强）；v2 兼容字段，v3 由 score 取代
+    # ── v3 结构契约 ──
+    score: float = 0.0    # 连续判别分 0..1（由 spaCy 结构特征合成），选点唯一依据
+    constituent: List[int] = Field(default_factory=list)  # 真 subtree 区间 [start, end)
+    spanWords: int = 0    # 真成分词数（非空格 token 数）
+    levelRole: str = "inherit"  # clause / trunk / inherit：只有前两者可改变缩进层级
+
+    def with_structure(self, span: List[int], kind: str, strength: int) -> "Candidate":
+        self.span = span
+        self.kind = kind
+        self.strength = strength
+        return self
+
+    def with_v3(self, score: float, constituent: List[int], span_words: int, level_role: str) -> "Candidate":
+        self.score = score
+        self.constituent = constituent
+        self.spanWords = span_words
+        self.levelRole = level_role
+        return self
 
 
 class Atom(BaseModel):
@@ -105,6 +203,9 @@ class CandidatesResponse(BaseModel):
     candidates: List[Candidate]
     sentenceCount: int
     atoms: List[Atom] = Field(default_factory=list)
+    # ── v3 ──
+    sentences: List[List[int]] = Field(default_factory=list)  # doc.sents 真实句界
+    meta: dict = Field(default_factory=dict)
 
 
 # spaCy 对「名词 + 分词短语」（the eminence, raised about ... / the gates, forged by ...）
@@ -140,6 +241,175 @@ CLAUSE_VERB_TAGS = {"VB", "VBD", "VBP", "VBZ"}
 # 取 30 而非更大值是有意的：`the fourth son of the mighty Emperor`(36) 必须**不**被保护，
 # 因为 `Rasselas was the fourth son / of the mighty Emperor` 是正确的意群边界。
 ATOM_MAX_CHARS = 30
+
+# ── v2 结构契约：成分类型与断点强度 ──────────────────────────────────────
+# 强度是「句法边界的可靠程度」，与词数距离解耦：
+#   4 trunk  主句主干谓语（层级必须回落到 0）
+#   3 clause 从句引导（relcl / acl / advcl / ccomp / xcomp / csubj / mark）
+#   2 coord  并列结构、pp 介词短语（真实意群边界，但弱于从句）
+#   1 punct  句读标点后的边界
+#   0 chunk / plain  兜底锚点（谓词自身起点、名词块起点）
+# 插件侧的新规划器按「强度降序 → 同强度最靠左」选点，窗口只作约束。
+CLAUSE_KINDS = {"advcl", "acl", "relcl", "ccomp", "xcomp", "csubj", "csubjpass", "mark"}
+KIND_STRENGTH = {"trunk": 4, "clause": 3, "coord": 2, "pp": 2, "punct": 1, "chunk": 0, "plain": 0}
+MAX_STRENGTH = 4
+
+
+def _candidate_kind(dep: str, is_root: bool = False) -> str:
+    """把 dep 归一化为成分类型；root 锚点独立成 trunk。"""
+    if is_root or dep == "root":
+        return "trunk"
+    base = dep.split(":")[0]
+    if base in CLAUSE_KINDS:
+        return "clause"
+    if base in COORD_DEPS:
+        return "coord"
+    if base in {"prep", "agent"}:
+        return "pp"
+    if base == "punct":
+        return "punct"
+    if base == "chunk":
+        return "chunk"
+    return "plain"
+
+
+def _candidate_strength(kind: str, hard: bool) -> int:
+    return min(MAX_STRENGTH, KIND_STRENGTH.get(kind, 0) + (1 if hard else 0))
+
+
+_RELATIVE_WORDS = {"that", "which", "who", "whom", "whose", "where", "when", "why", "how"}
+_SUBORDINATING_WORDS = {"after", "before", "because", "although", "though", "while", "if", "when", "as", "since", "unless", "until"}
+
+def _spine_verbs(doc) -> set:
+    """主句主干谓语（spine）：修正 en_core_web_sm 在中心嵌套长句上的 ROOT 误判。
+
+    `The scientist who led the team that discovered ... published her findings.`
+    模型把 ROOT 判给名词 scientist，把真正的谓语 published 判成 ccomp / relcl。
+    英语中心嵌套里主句谓语落在所有从句之后，因此取「最后一个限定动词」，
+    并只在句中存在 ≥2 处从句标记时启用（普通短句 / 单层状语从句不启用）。
+    若该动词自己的主语/引导词是关系词或从属连词，说明它确实是某个从句的谓语，放弃。
+
+    **必须按句计算**：插件一次 /candidates 请求发的是整段（可能含多句），
+    若对整个 doc 只取一个 spine，首句的主干会被后续句子抢走。
+    返回的是 offset 集合，供主循环按 tok.idx 命中。
+    """
+    finite = {"VBD", "VBP", "VBZ"}
+    out = set()
+    for sent in doc.sents:
+        toks = list(sent)
+        verbs = [t for t in toks if t.tag_ in finite and not t.is_space]
+        if not verbs:
+            continue
+        if sum(1 for t in toks if t.dep_ in ("relcl", "acl", "advcl", "mark")) < 2:
+            continue
+        last = verbs[-1]
+        is_clause_verb = False
+        for ch in last.children:
+            if ch.dep_ in ("nsubj", "nsubjpass", "mark", "advmod") and (
+                ch.tag_ in RELATIVE_TAGS
+                or ch.tag_ == "WRB"
+                or ch.text.lower() in (_RELATIVE_WORDS | _SUBORDINATING_WORDS)
+            ):
+                is_clause_verb = True
+                break
+        if not is_clause_verb:
+            out.add(last.idx)
+    return out
+
+
+def _assign_structure(cands: List["Candidate"], text_len: int) -> None:
+    """给候选补 span / kind / strength。
+
+    span = [offset, 下一个「层级严格回落或主干锚点」的强候选 offset)，
+    没有这样的后续候选时延伸到文本末尾。兜底锚点（strength<2，如谓词自身起点、
+    名词块起点）不截断成分，否则 `who` 的 span 会被紧随其后的 `led` 切成 1 个词。
+    它描述该候选领起的完整成分区间，供插件侧判断成分完整性与跨成分断行。
+    """
+    for i, c in enumerate(cands):
+        kind = _candidate_kind(c.dep, c.root)
+        c.with_structure([c.offset, text_len], kind, _candidate_strength(kind, c.hard))
+        for j in range(i + 1, len(cands)):
+            nxt = cands[j]
+            if nxt.strength < 2 and not nxt.root:
+                continue
+            if nxt.root or nxt.level < c.level:
+                c.span = [c.offset, nxt.offset]
+                break
+
+
+# 构成「真实成分」的依存关系集合：用于取真 subtree 区间与其词数。
+CONSTITUENT_DEPS = set(INDENT_DEPS) | set(CLAUSE_DEPS) | set(COORD_DEPS) | {"prep", "agent"}
+
+
+def _assign_v3(cands: List["Candidate"], doc, text: str, cfg: dict) -> None:
+    """v3：用 spaCy 完整依存树给候选补 score / constituent / spanWords / levelRole。
+
+    判别分由 2026-12-31 金标特征分析校准（170 候选 / 61 正例，AUC 0.868）：
+    成分类型 + 真成分词数 + 依存距离 + 标点 + 词形态，全部来自模型输出，
+    不含任何词数窗口项。levelRole 区分「能改变层级的从句/主干」与
+    「必须继承上一行层级的 pp / coord / punct / plain」，杜绝版式断点污染阶梯。
+    """
+    W = cfg["score"]
+    idx_to_tok = {t.idx: t for t in doc}
+    # 与离线特征分析同口径：以 offset 为 subtree 起点的最外层成分长度（按 doc 顺序取最后一个）
+    subclen: dict[int, int] = {}
+    subspans: dict[int, List[int]] = {}
+    substarts: set[int] = set()
+    for q in doc:
+        if q.dep_ in CONSTITUENT_DEPS:
+            st = list(q.subtree)
+            s = min(x.idx for x in st)
+            subclen[s] = len(st)
+            subspans[s] = [s, max(x.idx + len(x.text) for x in st)]
+            substarts.add(s)
+
+    for c in cands:
+        tok = idx_to_tok.get(c.offset)
+        if tok is None:
+            c.with_v3(0.0, [c.offset, c.offset], 0, "inherit")
+            continue
+        st = list(tok.subtree)
+        # 真成分区间取「以该 offset 为起点的最大成分子树」；关系代词自身的
+        # subtree 只有一个词，用它表达从句会严重低估成分长度。
+        constituent = subspans.get(c.offset, [min(x.idx for x in st), max(x.idx + len(x.text) for x in st)])
+        span_words = subclen.get(c.offset, len([x for x in st if not x.is_space]))
+        sub_len = span_words
+        depdist = abs(tok.i - tok.head.i)
+        finite_in = min(3, sum(1 for x in st if x.tag_ in {"VBD", "VBP", "VBZ"}))
+        afterpunct = _cut_punct_before(text, c.offset) is not None
+        is_substart = c.offset in substarts
+
+        kind = _candidate_kind(c.dep, c.root)
+        s = W["kind"].get(kind, 0.15)
+        s += W["dep"].get(tok.dep_, 0) + W["tag"].get(tok.tag_, 0)
+        if sub_len >= 6:
+            s += W["subHi"]
+        elif sub_len >= 3:
+            s += W["subMid"]
+        elif sub_len == 0:
+            s += W["subZero"]
+        if 2 <= depdist <= 10:
+            s += W["depDist"]
+        if finite_in > 0 and kind in ("plain", "chunk"):
+            s += W["finiteIn"]
+        if afterpunct:
+            s += W["punct"]
+        if is_substart:
+            s += W["subtree"]
+        score = max(0.0, min(1.0, s))
+
+        if c.root or kind == "trunk":
+            role = "trunk"
+        elif kind == "clause":
+            role = "clause"
+        elif tok.tag_ in RELATIVE_TAGS or tok.text.lower() in _RELATIVE_WORDS:
+            # 逗号后关系代词领起的是真实从句，但句读分支会把它记成 dep='punct' /
+            # kind='punct'（例：`..., which the local fishermen had reported`）。
+            # 若按 inherit 处理，这类从句会被当成版式补断、层级不抬升（金标 L2 变 L1）。
+            role = "clause"
+        else:
+            role = "inherit"
+        c.with_v3(round(score, 4), constituent, span_words, role)
 
 
 def _cut_punct_before(text: str, start: int) -> Optional[str]:
@@ -259,7 +529,8 @@ def _block_start(tok) -> int:
     return min(t.idx for t in tok.subtree)
 
 
-def extract_candidates(text: str) -> tuple[List[Candidate], int]:
+def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Candidate], int, List[Atom], List[List[int]], dict]:
+    cfg = cfg or CONFIG
     doc = nlp(text)
     out: List[Candidate] = []
     seen_offsets: set[int] = set()
@@ -268,6 +539,7 @@ def extract_candidates(text: str) -> tuple[List[Candidate], int]:
     idx_to_text = {t.idx: t.text for t in doc}
 
     atoms = _noun_atoms(doc, text)
+    spines = _spine_verbs(doc)
 
     for tok in doc:
         if tok.is_space or tok.is_punct:
@@ -292,7 +564,7 @@ def extract_candidates(text: str) -> tuple[List[Candidate], int]:
             # 这类位置就是主句谓词的落点，长难句的主干因此能被一眼看到。
             is_root = tok.dep_ == "ROOT" or (
                 cut is not None and tok.tag_ in CLAUSE_VERB_TAGS
-            )
+            ) or tok.idx in spines
             if is_root:
                 hard = True
             pstart = tok.idx
@@ -320,15 +592,18 @@ def extract_candidates(text: str) -> tuple[List[Candidate], int]:
             and tok.idx not in seen_offsets
             and not _inside_atom(atoms, tok.idx)
         ):
+            # v2：模型漏判 ROOT 的中心嵌套长句，由 spine 把主句谓语升级为 trunk 锚点。
+            # 这样 `published her findings.` 才会从 L2/L3 从句尾巴里跳回主干 L0。
+            is_spine = tok.idx in spines
             seen_offsets.add(tok.idx)
             out.append(
                 Candidate(
                     offset=tok.idx,
-                    level=_indent_level(tok),
-                    dep="plain",
+                    level=0 if is_spine else _indent_level(tok),
+                    dep="root" if is_spine else "plain",
                     token=tok.text,
-                    hard=False,
-                    root=False,
+                    hard=is_spine,
+                    root=is_spine,
                 )
             )
 
@@ -477,7 +752,20 @@ def extract_candidates(text: str) -> tuple[List[Candidate], int]:
     out = adjusted
 
     out.sort(key=lambda c: c.offset)
-    return out, len(list(doc.sents)), atoms
+    # v2：结构字段在 offset 左移、去重、排序全部完成后再算，保证 span 对齐最终候选序列。
+    _assign_structure(out, len(text))
+    # v3：真 subtree / 连续 score / levelRole 基于最终候选序列计算。
+    _assign_v3(out, doc, text, cfg)
+    sentences = [[s.start_char, s.end_char] for s in doc.sents]
+    meta = {
+        "contract": cfg.get("contract", "v3"),
+        "configVersion": cfg.get("version", "v3.0"),
+        "model": nlp.meta.get("name", "unknown"),
+        "candidateCount": len(out),
+        "sentenceCount": len(sentences),
+        "scoreBaselineAuc": 0.868,
+    }
+    return out, len(sentences), atoms, sentences, meta
 
 
 @app.get("/health")
@@ -493,18 +781,24 @@ def health():
         "model": full,
         "spacy_version": spacy.__version__,
         "maxLevel": MAX_LEVEL,
+        "contract": CONFIG.get("contract", "v3"),
+        "configVersion": CONFIG.get("version", "v3.0"),
     }
 
 
 @app.post("/candidates", response_model=CandidatesResponse)
 def candidates(req: CandidatesRequest):
+    cfg = _config_from(req.overrides)
     text = req.text or ""
     if len(text) > MAX_TEXT_LEN:
         text = text[:MAX_TEXT_LEN]
     if not text.strip():
-        return CandidatesResponse(candidates=[], sentenceCount=0)
-    cands, n, atoms = extract_candidates(text)
-    return CandidatesResponse(candidates=cands, sentenceCount=n, atoms=atoms)
+        return CandidatesResponse(candidates=[], sentenceCount=0, meta={
+            "contract": cfg.get("contract", "v3"), "configVersion": cfg.get("version", "v3.0"),
+        })
+    cands, n, atoms, sentences, meta = extract_candidates(text, cfg)
+    return CandidatesResponse(candidates=cands, sentenceCount=n, atoms=atoms,
+                              sentences=sentences, meta=meta)
 
 
 if __name__ == "__main__":

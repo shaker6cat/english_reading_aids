@@ -1,13 +1,20 @@
 {
   "project": "english_reading",
-  "updated_at": "2026-12-29T13:12:00+08:00",
-  "current_stage": "S9",
+  "updated_at": "2026-12-31T23:25:00+08:00",
+  "current_stage": "S11",
   "stage_status": "closed",
-  "stage_goal": "S9 意群切分 v0.4：把 v0.3 遗留的超长行（23 处 >6 词）收敛到 4 处。根因是候选稀疏而非字符长度凑行：① 谓词子树起点被父成分去重（begins/had 无锚点）；② 助动词 dep=aux 被白名单过滤；③ PP 子树起点被量词拉到短语最前（above 边界丢失）；④ 谓词后长宾语无句法起点。对策：服务端新增三类兜底锚点（限定谓词自身起点、修饰谓词的 PP 自身起点、名词块 NP 起点 dep=chunk）+ 断点左移避让助动词链；客户端取消 plain 的裸功能词豁免。结果：超 6 词行 23→4、行尾裸功能词 0、硬断点 16/16 落地、原子块零破坏，真机 CDP 与 agent 独立验收通过。",
+  "stage_goal": "S11 服务模式意群切分完整改进：把 spaCy 结构特征全部用于判别式选点。服务端升级 v3 契约（连续 score / 真 constituent / levelRole / doc.sents 句界 / meta / 版本化 /config 与请求级 overrides）；客户端用连续 rank 选点、语义锚点硬保底、两级断点 sense/layout 消除阶梯污染，并消费 /health 状态；建立 v3 契约 + 判别力 + 体验的常驻门禁。",
   "allowed_files": [
-    "PLAN_STATE.json",
-    "styles.css",
-    "src/features/focus.ts"
+    "tools/vstf-service/server.py",
+    "tools/vstf-service/README.md",
+    "src/lib/vstf.ts",
+    "test/cases/f3-gold-standard.mjs",
+    "test/cases/f3-service-gold-test.mjs",
+    "test/cases/f3-service-v3-test.mjs",
+    "test/manifest.json",
+    "temp/f3eval/eval.mjs",
+    "output/S11-SERVICE-DECISION-20261231.md",
+    "PLAN_STATE.json"
   ],
   "forbidden_changes": [
     "src/ 下任何源码（S0 阶段不改源码）",
@@ -22,20 +29,30 @@
   "gate": {
     "fast": {
       "status": "pass",
-      "last_run": "2026-12-29T13:10:00+08:00",
-      "detail": "tsc --noEmit exit 0；npm run build 成功并同步部署目录，main.js 370958 字节 sha256 2501aa7c…"
+      "last_run": "2026-12-31T23:15:23+08:00",
+      "detail": "tsc --noEmit exit 0；试构建 377450 字节；日志 temp/gate/fast-20261231-231523.log"
     },
     "full": {
       "status": "pass",
-      "last_run": "2026-12-29T13:10:21+08:00",
-      "detail": "17 用例 / 763 断言 / 24.5s / 0 FAIL；日志 temp/gate/full-20261229-131021.log"
+      "last_run": "2026-12-31T23:20:33+08:00",
+      "detail": "27 用例 / 1070 断言 / 0 FAIL / 37.3s；日志 temp/gate/full-20261231-232033.log"
+    },
+    "deploy": {
+      "status": "pass",
+      "last_run": "2026-12-31T23:22:26+08:00",
+      "detail": "线上 main.js 377682 字节；日志 temp/gate/deploy-20261231-232226.log"
+    },
+    "cdp": {
+      "status": "pass",
+      "last_run": "2026-12-31T23:36:00+08:00",
+      "detail": "Obsidian 1.16.2 / 9222 / hidden=false；整窗重载加载 v3 新包；同语料 122 行，DOM 与离线复算 120/120 一致；layout 抬升 0/61；运行时 0 报错；报告 output/S11-CDP-ACCEPTANCE-20261231.md"
     }
   },
   "test_assets": {
-    "cases_total": 17,
-    "cases_active": 17,
+    "cases_total": 27,
+    "cases_active": 27,
     "cases_legacy": 0,
-    "asserts_total": 763,
+    "asserts_total": 1070,
     "bundle_builder": "test/build-bundles.mjs",
     "manifest": "test/manifest.json",
     "symbols": "test/symbols.json",
@@ -51,7 +68,7 @@
     "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
   "blocked": [],
-  "next_action": "spaCy 服务中心化改造已落地并部署（main.js sha256 f623beb29c089e97072e65931901356e5ca39f48fbbd7a6455eeaf51b9daa53e，367xxx 字节）；真机 CDP 验证：engine=service、chunkSession=1、148 行、层级 L0..L3 递进、服务端 74 次 POST /candidates。剩余：① 变更未提交 git（等用户指令）；② Cmd+P 打印预览人工目视确认；③ popout 维持 known-limitation；④ 可继续打磨处：连词/分词独立主格的层级策略、稀疏候选句的松弛阈值",
+  "next_action": "S11 已交付、部署并完成 CDP 真机验收（PASS，见 output/S11-CDP-ACCEPTANCE-20261231.md）。全阶段修复闭环完成。待办（用户裁决）：① 金标从 61 扩到几百条后再评估轻量打分器（61 条 LR 交叉验证 AUC 仅 0.650）；② en_core_web_md/trf 或自定义从句组件替代 _spine_verbs 启发式；③ chunk.engine / gap 死字段与状态栏口径；④ 用 /config 扫参数打磨版式补断裸尾（真机见 to include several regional chapters that）；⑤ 重载后 9s 内探活竞态；⑥ 变更未提交 git。",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
     "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
@@ -66,7 +83,11 @@
     "2026-12-28 20:2x：环境陷阱登记——document.hidden=true（窗口不可见/最小化）时 Obsidian 阅读视图延迟渲染，markdown-preview-sizer.innerText 长度为 0，插件切块无 DOM 可操作，表现为「产出 0 行」；open -a Obsidian 激活窗口后 hidden 转 false、渲染恢复（sizerText 344）。CDP 验证前必须先确认 document.hidden === false。同 leaf 反复 setViewState({mode:preview}) 状态未变不重渲染，需先切 source 再切回；容器需取 innerText 非空者，不可直接取 collectContainers()[0]。",
     "2026-12-28 20:2x：用户三项裁决已登记——① level=3 覆盖阈值接受放宽 >=6 句（第四方案真实分布，不补语料）；② popout 相关 R12/N3/D9/D10 全部不修，统一口径「当前 v1.0 仅支持主编辑区窗口与主窗分屏，暂不支持 popout 独立弹出窗」；③ features.chunk 保持 true 并更新为新基线（快照 temp-verify/data.json.baseline-20261228.json）。",
     "2026-12-28 20:2x：调试残留笔记已清理 6 个（_marvis_pp_cdp_test.md / _marvis_pp_cdp_test2.md / _marvis_selftest.md / 测试.md / _marvis_cjk_f5.md / _marvis_tbltest.md）；保留 english-reading-visual-test.md（人工核对语料）与 temp-verify/data.json.bak（旧基线留档）。",
-    "2026-12-29 S8：服务端 server.py 移除 INDENT_DEPS 中的 prep（试验口径）并保留 prep 为候选，使 level 表达「从句绝对嵌套深度」；实测若直接采用服务 level 替代规则派生，层级一致率仅 26.1%（prep 计层版）/ 37.6%（不计层版），原因是规则侧为「栈递进相对深度」、服务侧为「到 ROOT 的绝对深度」，两者语义不同；故最终口径为：断点、marker 分档由 spaCy 决定，栈递进视觉策略保留（用户 v0.2 裁决：单介词不抬级、连续 PP 链抬一级）。"
+    "2026-12-29 S8：服务端 server.py 移除 INDENT_DEPS 中的 prep（试验口径）并保留 prep 为候选，使 level 表达「从句绝对嵌套深度」；实测若直接采用服务 level 替代规则派生，层级一致率仅 26.1%（prep 计层版）/ 37.6%（不计层版），原因是规则侧为「栈递进相对深度」、服务侧为「到 ROOT 的绝对深度」，两者语义不同；故最终口径为：断点、marker 分档由 spaCy 决定，栈递进视觉策略保留（用户 v0.2 裁决：单介词不抬级、连续 PP 链抬一级）。",
+    "2026-12-30 22:4x：S10 修复完成。关键环境事实再确认一次——改写 main.js 后必须整窗重载（Page.reload），disable/enablePlugin 是假重载；重载后 chunkSession 清空属设计行为，需重新触发 F3 渲染才能采集 DOM 切块行。",
+    "2026-12-31 23:2x：S11 完成。关键实证结论——不能直接删词数硬约束（max=1000 时召回 3.3%）；纯结构 DP 最好仅 91.8% 召回；金标是每行 3-5 词的密集标注，116 行需 109 断点而金标仅 61，故精确率 0.55 是版式节奏的必然。正确形态是词数节奏退为呈现目标、选点权完全交给结构分数 + 语义锚点硬保底。",
+    "2026-12-31 23:2x：改 main.js 后须整窗重载（Page.reload）；当前环境 Obsidian 未运行、CDP 9222 未监听，真机验收待环境恢复。",
+    "2026-12-31 23:3x：CDP 真机验收补完并通过。环境启动关键事实——宿主注入 ELECTRON_RUN_AS_NODE=1，open --args 不传参，直接二进制启动会因 Electron 沙箱初始化失败导致 GPU 退出；最终 env -u ELECTRON_RUN_AS_NODE -u DYLD_* 后直启二进制加 --remote-debugging-port=9222 --no-sandbox 成功。真机：同语料 122 行 padding 严格 level×16，DOM 与离线复算 120/120 一致，sense 51 / layout 61 且 layout 抬升 0，运行时 0 报错；重载后 9s 内存在探活竞态（状态栏短暂显示规则），rescan 命令后回到 service。"
   ],
   "stage_progress": {
     "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
@@ -79,7 +100,9 @@
     "S5": "done（D7 修复实施与全量验收：styles.css 改 visibility 方案 + print 分支补 visible；A/B 组共 426 帧 badCount=0；C9 关闭态 staleTotal=0）",
     "S6": "closed（最终收口：PLAN_STATE.json 状态与 defect_index 更新、cdp.py 测试工具缺陷修复、Git 提交；src/ 源码零改动）",
     "S7": "closed（第四方案：连续 PP 链抬级落地；7 文件断言同步；gate.sh full PASS 752 asserts；真机 CDP 验证 10 行层级 0/0/1/2、0/0/1、0/1/1，padding 严格 16px 步进；提交 69ec970；调试残留笔记 6 个已清理）",
-    "S8": "closed（课件中心化改造完成）：质量实测（测试.md 9 段、窗口 2/6）：行尾裸功能词 rule=0 / service=0（改造前 service=6，含改动前 rule=1）；行数 rule=167 / service=168；段 9 两引擎断点 28 vs 28 SAME；残留已知差异：段 6 分词独立主格由 spaCy acl 抬级成 L2（规则 L1），判定为更准确的语法层级。"
+    "S8": "closed（课件中心化改造完成）：质量实测（测试.md 9 段、窗口 2/6）：行尾裸功能词 rule=0 / service=0（改造前 service=6，含改动前 rule=1）；行数 rule=167 / service=168；段 9 两引擎断点 28 vs 28 SAME；残留已知差异：段 6 分词独立主格由 spaCy acl 抬级成 L2（规则 L1），判定为更准确的语法层级。",
+    "S10": "done（服务模式 v2 结构契约 + 服务专属规划器 + 权威层级 + 人工金标门禁；证据 output/S10-SERVICE-CHUNKING-FIX-20261230.md、temp/s10-*、temp/gate/*；线上 main.js 375452 字节，CDP 整窗重载验收通过）",
+    "S11": "done（服务 v3 结构契约 + 连续判别分 + 语义锚点硬保底 + 两级断点 + /config 配置化 + 评估闭环；score AUC 0.770→0.868，阶梯污染 21/49→0，金标召回 60/61 与层级 13/13 不回退，行长 7/0 碎片/0 裸功能词；门禁 27 用例 1070 断言全绿；线上 main.js 377682 字节。CDP 真机验收已补完 PASS：同语料 122 行、DOM 与离线复算 120/120、layout 抬升 0/61、运行时 0 报错，报告 output/S11-CDP-ACCEPTANCE-20261231.md）"
   },
   "defect_index": {
     "D3": {

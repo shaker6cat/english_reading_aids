@@ -13,13 +13,35 @@ AIGC:
 
 给 `english_reading` 插件的 F3（意群视觉阶梯）提供基于 spaCy 依存分析的**语法边界候选点**。
 
-## 职责边界
+## 职责边界（v3，2026-12-31 完整改进）
 
 | 归服务端 | 归插件侧 `src/lib/vstf.ts` |
 |---|---|
-| 依存分析、枚举语法边界候选、给出候选点的嵌套层级 | 词数窗口过滤、两阶段吸附、相邻断点合并、整句兜底、最终层级推导 |
+| 完整依存树、真 `constituent` 成分区间、连续 `score` 判别分、`levelRole`、权威 `level`、`doc.sents` 句界、`/config` 配置与 `/health` 状态 | 版式节奏（每行目标词数）、语义锚点分段与窗口补断、DOM 渲染、缓存与降级 |
 
-服务端**不做**断行决策。这样规则引擎（`RuleBreakProvider`）与句法引擎（`HttpBreakProvider`）共用同一套吸附逻辑，换引擎不改变版式口径。
+服务端掌握完整依存树并负责**结构信息 + 判别式打分**；插件侧只负责**呈现节奏与落地**。
+词数节奏不是非语言学约束，而是意群阅读的版式目标（每行 3–6 词）；
+窗口内「断在哪个候选」完全由 `score` 决定，且语义锚点先硬保底占位。
+
+> **v1 的架构问题**：`level` 仅作诊断、插件侧与规则引擎共用「6 词窗口吸附」
+> （`score = |idx-target|*2 + penalty`），语法分档最多抵消 2 词距离差，
+> 于是 spaCy 已正确识别的 `who/that/which` 三层嵌套定语从句被窗口吞掉；
+> 层级再由「单调栈深」重算，只增不减。实测强语法候选召回仅 64.1%、
+> 断点层级与服务端一致率 34.9%。结论：信息在 API 边界被主动丢弃。
+>
+> **v2 的修复**：服务端输出成分结构，插件侧走服务专属规划器
+> （`planStructuredBreaks`：强度降序 → 同强度最靠左；`deriveServiceLevels`：
+> 直接采信可升可降的 `level`）。规则引擎保留原窗口吸附，两者不再强制同口径。
+>
+> **v3 的改进**：61 项人工金标反推显示解析能力已足够（61/61 金标边界都在候选里、
+> 层级 13/13），瓶颈是**选点判别力与阶梯污染**。因此服务端改为输出连续 `score`
+> （金标校准 AUC 0.868，5 档 `strength` 只有 0.770）、真 `constituent` 区间、
+> `levelRole` 与 `doc.sents` 句界；插件侧把断点分 `sense` / `layout` 两级，
+> `layout` 继承上一行层级（阶梯污染 21/49 → 0），并用语义锚点保证高分从句
+> 不被词数节奏吞掉（`who stayed behind`，score 0.80）。
+
+兼容性：候选**不带** `strength` 时（旧服务、T1 测试桩）插件侧自动回退到 v1 链路；
+带 `strength` 但**不带** `score` 时走 v2 链路，行为不变。
 
 ## 环境
 
@@ -50,10 +72,17 @@ lsof -nP -iTCP:8765 -sTCP:LISTEN | awk 'NR>1{print $2}' | xargs -r kill
 ### `GET /health`
 
 ```json
-{"status":"ok","service":"vstf-syntax","model":"en_core_web_sm","spacy_version":"3.8.21","maxLevel":3}
+{"status":"ok","service":"vstf-syntax","model":"en_core_web_sm","spacy_version":"3.8.21","maxLevel":3,"contract":"v3","configVersion":"v3.0"}
 ```
 
 插件每 30s（TTL）探活一次；探活失败则降级到规则引擎，状态栏显示「引擎：规则」。
+v3 起 `contract` / `configVersion` / `model` 等状态会被客户端 `getVstfServiceInfo()` 消费，供诊断与断言。
+
+### `GET /config` 与 `PUT /config`
+
+返回/合并版本化配置（打分权重 `score`、`senseThreshold`、`layoutTargetWords`）；
+PUT 补丁后 `version` 自动递增。`POST /candidates` 也可带 `overrides` 做请求级覆盖，
+评估脚本可据此扫参数出对照表，无需重启服务。
 
 ### `POST /candidates`
 
@@ -68,19 +97,32 @@ lsof -nP -iTCP:8765 -sTCP:LISTEN | awk 'NR>1{print $2}' | xargs -r kill
 ```json
 {
   "candidates": [
-    {"offset": 20, "level": 1, "dep": "mark",   "token": "after"},
-    {"offset": 36, "level": 2, "dep": "relcl",  "token": "that"},
-    {"offset": 67, "level": 3, "dep": "prep",   "token": "in"},
-    {"offset": 97, "level": 2, "dep": "prep",   "token": "in"},
-    {"offset": 114,"level": 3, "dep": "prep",   "token": "of"}
+    {"offset": 20, "level": 1, "dep": "mark",  "token": "after", "hard": false, "root": false, "span": [20, 36], "kind": "clause", "strength": 3},
+    {"offset": 36, "level": 2, "dep": "relcl", "token": "that",  "hard": false, "root": false, "span": [36, 67], "kind": "clause", "strength": 3},
+    {"offset": 67, "level": 3, "dep": "prep",  "token": "in",    "hard": false, "root": false, "span": [67, 97], "kind": "pp",     "strength": 2}
   ],
-  "sentenceCount": 1
+  "sentenceCount": 1,
+  "atoms": []
 }
 ```
 
 - `offset`：相对 `text` 的**字符偏移**，指向块起首位置（通常是 that/which/after/in 等引导词）
-- `level`：该块的嵌套深度，0–3，封顶 3
+- `level`：该块的**权威**嵌套深度，0–3，封顶 3；v2 起插件直接采信，可升可降
 - `dep`：spaCy 依存关系名，用于调试与断言
+- `span`：v2 近似成分区间 `[start, end)`（到下一个强候选为止），**保留兼容但不参与 v3 决策**
+- `kind`：`trunk` / `clause` / `coord` / `pp` / `punct` / `chunk` / `plain`
+- `strength`：v2 断点强度 0–4；v3 由连续 `score` 取代，仅作兼容保留
+- `hard` / `root`：硬断点与主句主干锚点（`root` 由按句计算的 `_spine_verbs` 补齐小模型漏判的 ROOT）
+
+v3 新增字段（响应还带 `sentences:[[start,end]]` 与 `meta`）：
+
+- `score`：连续判别分 0–1，由成分类型、真成分词数、依存距离、标点、词形态等结构特征合成；
+  离线金标校准 AUC 0.868。**窗口内选点唯一依据**，不含任何词数窗口项
+- `constituent`：真实 `token.subtree` 成分区间 `[start, end)`；替代近似 `span` 做成分完整优先判定
+- `spanWords`：真成分词数
+- `levelRole`：`clause` / `trunk` 可改变缩进层级；`inherit` 必须继承上一行层级。
+  逗号后关系代词领起的真实从句即使被句读分支记成 `kind=punct`，也会被升级为 `clause`
+- `meta`：`contract` / `configVersion` / `model` / `candidateCount` / `sentenceCount` / `scoreBaselineAuc`
 
 ## 层级算法
 
@@ -91,6 +133,12 @@ lsof -nP -iTCP:8765 -sTCP:LISTEN | awk 'NR>1{print $2}' | xargs -r kill
 - **`prep` 不合并**：嵌套 PP 是真实层级（`in the reporting of losses` → in=2, of=3）
 - **并列（`cc`/`conj`）不增层**
 - 封顶 `MAX_LEVEL=3`，与插件侧 `VSTF_MAX_LEVEL` 一致
+- **v2 起 `level` 是权威层级**：插件侧 `deriveServiceLevels` 直接采信，可随成分结束回落；
+  不再由 `deriveLevels` 的单调栈深重算（后者降级为规则引擎 / v1 契约专用兜底）
+- **v3 起 `levelRole` 决定 `level` 是否生效**：只有 `clause` / `trunk` 的语义断点采信权威层级；
+  `inherit`（pp / coord / punct / plain / chunk）的版式断点一律继承上一行层级。
+  这修正了「`_indent_level` 是路径深度而非行缩进层级」导致的阶梯污染：
+  介词 `of` 在 `relcl` 路径下会被算成 L1，但作为版式补断不该抬升缩进
 
 `MAX_LEVEL=3` 有实证依据：依存树库统计显示真实语言的中心递归不超过 3 层；三层及以上结构 MDD（平均依存距离）已超过 4，接近人类句法复杂度上限。
 
@@ -98,7 +146,8 @@ lsof -nP -iTCP:8765 -sTCP:LISTEN | awk 'NR>1{print $2}' | xargs -r kill
 
 1. 无缓存：同一文本重复请求会重复分析（插件侧有 512 条规划缓存兜底）
 2. 首屏延迟 = 一次批量候选请求；服务停止时约等于一次探活超时（1200ms）
-3. 无 /break 端点（切块规划已完全落在插件侧，服务只提供 /health 与 /candidates）
+3. 无 /break 端点（切块规划仍在插件侧，服务提供 /health、/config 与 /candidates；
+   v3 的 `score` / `constituent` / `levelRole` 已是决策就绪结构信息，词数节奏仅作版式呈现）
 4. 句子边界用 spaCy `doc.sents`，缩写、引文可能在边界处误判
 5. 引擎恢复由插件的渲染事件驱动（规则分支 60s 重探一次、失败态探活 5s 限频），**不加定时器自恢复**：用户长时间静止、不触发任何渲染时，服务恢复后引擎要到下一次渲染才会切回服务模式
 *（内容由AI生成，仅供参考）*

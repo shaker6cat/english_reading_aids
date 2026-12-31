@@ -229,7 +229,25 @@
       "status": "active",
       "asserts": 21,
       "note": "打印复位与 prefers-reduced-motion：CSS 覆盖面 + 运行时属性耦合"
+    },
+    {
+      "id": "T1-service-gold",
+      "file": "test/cases/f3-service-gold-test.mjs",
+      "area": "F3-service",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 13,
+      "note": "S10 人工金标验收（S11 口径更新）：7 节 61 个语言学边界的召回/权威层级/主干回落/回归保护；v3 起 sense 断点采信权威 level、layout 断点继承层级，新增阶梯污染率 0 断言"
+    },
+    {
+      "id": "T1-service-v3",
+      "file": "test/cases/f3-service-v3-test.mjs",
+      "area": "F3-service",
+      "kind": "offline",
+      "status": "active",
+      "asserts": 12,
+      "note": "S11 v3 结构契约验收：/health 与 /config 状态、score/constituent/spanWords/levelRole 字段、doc.sents 句界、连续 score 金标 AUC、levelRole 分布、两级断点阶梯污染率 0、行长与文本无损"
     }
   ],
-  "total_asserts": 1045
+  "total_asserts": 1070
 }

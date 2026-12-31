@@ -4,9 +4,12 @@
 //   1. 本文件只做「纯文本 → 断点 → 层级 → 切块计划」的计算，**不碰任何 DOM**；
 //      真正的 DOM 搬运在 features/chunk.ts（applyChunk / applyChunkAsync）。
 //   2. 断点来源抽象为 BreakProvider，本次提供两个实现：
-//      - RuleBreakProvider：纯规则启发式（无第三方依赖），渲染主路径默认使用；
-//      - HttpBreakProvider：预留的本地服务桩（127.0.0.1:8765），未就绪时 reject，
+//      - RuleBreakProvider：纯规则启发式（无第三方依赖），两阶段吸附 + 单调栈深层级；
+//      - HttpBreakProvider：本地 spaCy 服务（127.0.0.1:8765），未就绪时 reject，
 //        由集成层降级到规则引擎并在状态栏显示「引擎：规则」/「引擎：服务」。
+//        v2 起服务返回 span/kind/strength + 权威 level，走**服务专属**规划器
+//        （planStructuredBreaks + deriveServiceLevels）；v1 契约与规则引擎仍共用下方
+//        的窗口吸附，保证旧服务 / 测试桩不回归。见「v2 服务结构契约」小节。
 //   3. 断点选点采用「两阶段语法吸附」（见 planChunkBreaks / planSentenceBreaks）：
 //      阶段一枚举句内语法边界候选点（介词 / 从属连词 / 关系代词 / 并列连词前，标点后）；
 //      阶段二把纯词数窗口的理论断点吸附到最近的候选点，并执行「宁可少断」三约束：
@@ -38,7 +41,7 @@ export const VSTF_MAX_LEVEL = 3;
 /** 本地 spaCy 句法服务：地址 / 探活路径 / 语法候选接口。 */
 export const VSTF_SERVICE_BASE = 'http://127.0.0.1:8765';
 export const VSTF_HEALTH_PATH = '/health';
-/** 句法候选接口：服务端唯一职责是给「语法边界候选 + dep + token + 层级」，不做词数窗口、不做吸附、不做断行。 */
+/** 句法候选接口：服务端给「成分结构（span/kind/strength）+ dep/token + 权威层级」，不做词数窗口、不做吸附、不做断行。 */
 export const VSTF_CANDIDATES_PATH = '/candidates';
 /** 探活结果缓存时长（ms）：跨块 / 跨实例复用，避免逐块打扰 /health。 */
 const HEALTH_TTL_MS = 30_000;
@@ -134,6 +137,9 @@ const NEST_STARTERS: ReadonlySet<string> = new Set<string>([
 
 /** 松弛余量：硬窗口内无语法候选时，允许越过 max 的词数上限（换取更自然的意群）。 */
 const SLACK_WORDS = 2;
+
+/** v3：结构分数达到该值才算语义断点（sense）；低于它属于版式补断（layout），继承上一行层级。 */
+const SERVICE_SENSE_THRESHOLD = 0.45;
 
 /** 短语闭包阈值：`of` 左侧片段不足该词数时，不把 of 作为断点候选（`A of B` 不拆）。 */
 const OF_MIN_LEFT = 5;
@@ -310,6 +316,8 @@ export interface VstfBreak {
   level: number;
   /** 该断点吸附到的语法标记类型（服务端断点可能不带该字段）。 */
   marker?: BreakMarker;
+  /** v3：sense = 语义断点（结构分数达标，可改变层级）；layout = 版式补断（继承上一行层级）。 */
+  type?: 'sense' | 'layout';
 }
 
 /** 一行（由两个断点夹出的区间）。 */
@@ -347,6 +355,7 @@ export interface BreakProvider {
  */
 export interface ServiceCandidate {
   offset: number;
+  /** v2 起为**权威层级**（可升可降）；v1 仅作诊断。 */
   level?: number;
   dep?: string;
   token?: string;
@@ -354,6 +363,20 @@ export interface ServiceCandidate {
   hard?: boolean;
   /** 主干锚点：该位置是主句核心谓词，层级拉回 0。 */
   root?: boolean;
+  /** v2：成分完整区间 [start, end)（字符 offset，半开）。 */
+  span?: [number, number] | number[];
+  /** v2：成分类型 trunk / clause / coord / pp / punct / chunk / plain。 */
+  kind?: string;
+  /** v2：断点强度 0..4，4 最强；v3 由连续 score 取代，仅作兼容保留。 */
+  strength?: number;
+  /** v3：连续判别分 0..1，由 spaCy 结构特征合成，是服务模式选点的唯一依据。 */
+  score?: number;
+  /** v3：真实 token.subtree 成分区间 [start, end)（字符 offset，半开）。 */
+  constituent?: [number, number] | number[];
+  /** v3：真实成分词数，用于成分完整优先判定。 */
+  spanWords?: number;
+  /** v3：clause / trunk / inherit —— 只有前两者可改变缩进层级，inherit 继承上一行。 */
+  levelRole?: string;
 }
 
 /**
@@ -506,6 +529,252 @@ export function enumerateGrammarCandidates(
   return out;
 }
 
+/* ---------------------- v2 服务结构契约（成分完整优先） ----------------------
+ * 架构审查 2026-12-30 的 P0 修复：v1 把 spaCy 候选降级为「允许断在哪」的白名单，
+ * 真正决策者是 `|idx-target|*2 + penalty` 的 6 词窗口吸附，语法信号最多抵消 2 词距离差，
+ * 于是 who / which 这类嵌套从句起点必输给靠窗口右界的 ccomp / plain。
+ * v2 服务端给出 span / kind / strength 与权威 level，本层改为：
+ *   ① 选点按「强度降序 → 同强度最靠左」，词数窗口只作 [min,max] 约束，不再是目标函数；
+ *   ② 强度 ≥2 且成分 span 不超 max 的候选，其内部次级候选被抑制（成分完整优先）；
+ *   ③ 层级直接取服务端 level（可升可降），不再由单调栈深重算。
+ * 规则引擎与 v1 契约（旧服务 / 测试桩）完全不受影响，继续走原吸附逻辑。
+ * -------------------------------------------------------------------------- */
+
+/** 服务专属候选：词下标 + 强度 + 权威层级 + 成分区间。 */
+interface StructuredCandidate {
+  index: number;
+  offset: number;
+  strength: number;
+  /** v3：连续判别分（0..1）；v2 回落为 strength/4。选点比较统一用它。 */
+  rank: number;
+  level: number;
+  hard: boolean;
+  root: boolean;
+  marker: BreakMarker;
+  /** span 终点对应的词下标（不含）；缺省为句末。 */
+  spanEndIndex: number;
+  /** 成分词数（= spanEndIndex - index）。 */
+  spanWords: number;
+  /** 落在某个「短的完整成分」内部且强度不高于该成分，选点时抑制。 */
+  suppressed: boolean;
+}
+
+/** v2 契约是否生效：服务端至少给出一个带 strength 的候选。 */
+function hasServiceStructure(candidates?: readonly ServiceCandidate[] | null): boolean {
+  if (!Array.isArray(candidates)) return false;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const c = candidates[i];
+    if (Number(c?.strength) === Number(c?.strength) && c?.strength !== undefined) return true;
+    if (typeof c?.score === 'number') return true;
+  }
+  return false;
+}
+
+/** v3 契约是否生效：服务端给出连续 score。v2 只给 5 档整数 strength。 */
+function hasServiceV3(candidates?: readonly ServiceCandidate[] | null): boolean {
+  if (!Array.isArray(candidates)) return false;
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (typeof candidates[i]?.score === 'number') return true;
+  }
+  return false;
+}
+
+/** 字符 offset → 词下标（offset 由 spaCy 给出，落在 token.idx，与 words[k].from 对齐）。 */
+function indexAtOffset(words: WordToken[], offset: number, start: number, end: number): number {
+  for (let k = start; k < end; k += 1) {
+    if (words[k].from === offset) return k;
+  }
+  return -1;
+}
+
+/** 构造服务专属候选：合法性沿用 v1 口径，但不因「行尾裸功能词」丢弃授权位置，只降强度。 */
+function buildStructuredCandidates(
+  text: string,
+  words: WordToken[],
+  start: number,
+  end: number,
+  candidates: readonly ServiceCandidate[],
+  atoms: readonly ServiceAtom[] | null,
+  max: number,
+  v3: boolean
+): StructuredCandidate[] {
+  const out: StructuredCandidate[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const c = candidates[i];
+    const offset = Math.round(Number(c?.offset));
+    if (!Number.isFinite(offset) || offset <= 0) continue;
+    const idx = indexAtOffset(words, offset, start, end);
+    if (idx <= start || idx >= end) continue;
+    const hard = c.hard === true || c.root === true;
+    // 只有「标点型硬断点」才需要放宽 isLegalBoundary（允许无空格破折号）；
+    // trunk / root 主干锚点是普通词边界，仍走空白约束，否则会被 isHardBoundary 误杀。
+    const punctHard = hard && !(c.root === true || c.kind === 'trunk');
+    if (punctHard ? !isHardBoundary(text, words[idx - 1], words[idx]) : !isLegalBoundary(text, words[idx - 1], words[idx])) {
+      continue;
+    }
+    if (!hard && isInsideAtom(atoms, words[idx].from)) continue;
+    if (normalizeWord(words[idx].text) === 'of' && idx - start < OF_MIN_LEFT) continue;
+    if (isInsideFixedPhrase(words, start, idx, end)) continue;
+
+    let strength = Math.max(0, Math.min(4, Math.round(Number(c?.strength) || 0)));
+    const scoreRaw = typeof c?.score === 'number' ? c.score : NaN;
+    let rank = v3 && Number.isFinite(scoreRaw)
+      ? Math.max(0, Math.min(1, scoreRaw))
+      : strength / 4;
+    if (!hard && rank > 0 && !isAfterPunct(text, words[idx].from) && isBadLineEnd(words[idx - 1].text)) {
+      strength = 0;
+      rank = Math.min(rank, 0.1); // 劣后而非丢弃：位置仍由 spaCy 授权，避免候选归零后越权硬切
+    }
+    const rawLevel = Number(c?.level);
+    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(VSTF_MAX_LEVEL, Math.round(rawLevel))) : 0;
+    // v3 用真 subtree 成分区间做「成分完整优先」判定；近似 span（下一个强候选 offset）
+    // 会把不属于该成分的位置圈进去，实测会把 `who stayed behind`（score 0.8）错误抑制。
+    const cons = Array.isArray(c?.constituent) ? c.constituent : null;
+    const span = v3 && cons ? cons : (Array.isArray(c?.span) ? c.span : null);
+    const spanEnd = span ? Math.round(Number(span[1])) : -1;
+    let spanEndIndex = end;
+    if (Number.isFinite(spanEnd) && spanEnd > offset) {
+      for (let k = idx + 1; k < end; k += 1) {
+        if (words[k].from >= spanEnd) {
+          spanEndIndex = k;
+          break;
+        }
+      }
+    }
+    out.push({
+      index: idx,
+      offset,
+      strength,
+      rank,
+      level,
+      hard,
+      root: c.root === true,
+      marker: c.root === true ? 'trunk' : depToMarker(c?.dep),
+      spanEndIndex,
+      spanWords: spanEndIndex - idx,
+      suppressed: false,
+    });
+  }
+  out.sort((a, b) => a.index - b.index);
+  // 成分完整优先：短成分（spanWords <= max）内部的次级候选不让参与选点。
+  for (let i = 0; i < out.length; i += 1) {
+    const c = out[i];
+    for (let j = 0; j < i; j += 1) {
+      const a = out[j];
+      if (a.rank < 0.5 || a.spanWords > max || c.index >= a.spanEndIndex) continue;
+      if (c.rank <= a.rank) {
+        c.suppressed = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** 断点合并 + 片段完整性（v1/v2 共用口径，硬断点优先保留）。 */
+function finalizeBreaks(claimed: number[], hardIdx: number[], start: number, end: number, min: number): number[] {
+  const hardSet = new Set<number>(hardIdx);
+  const ordered = claimed.concat(hardIdx).sort((a, b) => a - b);
+  const merged: number[] = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const idx = ordered[i];
+    if (merged.length === 0) {
+      merged.push(idx);
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    if (idx === prev) continue;
+    if (idx - prev < min) {
+      if (hardSet.has(idx)) merged[merged.length - 1] = idx;
+      else if (hardSet.has(prev)) continue;
+      else merged[merged.length - 1] = idx;
+    } else merged.push(idx);
+  }
+  const kept: number[] = [];
+  for (let i = 0; i < merged.length; i += 1) {
+    const idx = merged[i];
+    const leftEdge = kept.length > 0 ? kept[kept.length - 1] : start;
+    if (idx - leftEdge < min) {
+      if (hardSet.has(idx) && idx - leftEdge >= 1) kept.push(idx);
+      continue;
+    }
+    if (end - idx < min && !hardSet.has(idx)) continue;
+    kept.push(idx);
+  }
+  return kept;
+}
+
+/**
+ * v2 服务专属断行规划：从左到右贪心，强度优先、同强度取最靠左。
+ * 词数窗口仅作为 [cursor+min, cursor+max] 的**约束**，不再进入目标函数。
+ */
+function planStructuredBreaks(
+  words: WordToken[],
+  text: string,
+  start: number,
+  end: number,
+  min: number,
+  max: number,
+  candidates: readonly ServiceCandidate[],
+  atoms: readonly ServiceAtom[] | null
+): number[] {
+  const total = end - start;
+  if (total <= max) return [];
+  const sc = buildStructuredCandidates(text, words, start, end, candidates, atoms, max, hasServiceV3(candidates));
+  if (sc.length === 0) return []; // 无授权候选：宁可整句一行，不越权硬切
+
+  const hardIdx = sc
+    .filter((c) => c.hard && c.index - start >= min && end - c.index >= min)
+    .map((c) => c.index)
+    .sort((a, b) => a - b);
+
+  const pick = (cursor: number, to: number): number => {
+    const lo = cursor + min;
+    const target = cursor + max;
+    const inRange = (hi: number, allowSuppressed: boolean): number => {
+      let best = -1;
+      let bestRank = -1;
+      for (let i = 0; i < sc.length; i += 1) {
+        const c = sc[i];
+        if (c.index < lo || c.index > hi || c.index <= cursor) continue;
+        if (c.suppressed && !allowSuppressed) continue;
+        // v3：连续结构分数完全决定选点；同分数才取最靠左。词数窗口只界定搜索范围。
+        if (c.rank > bestRank || (c.rank === bestRank && c.index < best)) {
+          best = c.index;
+          bestRank = c.rank;
+        }
+      }
+      return best;
+    };
+    let p = inRange(Math.min(target, to - min), false);
+    if (p < 0) p = inRange(Math.min(target + SLACK_WORDS, to - min), false);
+    if (p < 0) p = inRange(to - min, false);
+    if (p < 0) p = inRange(to - min, true); // 最后才允许被抑制的次级候选
+    return p;
+  };
+
+  // v3 语义锚点硬保底：结构分数达标的从句/主干边界先占位，再让窗口补版式断点。
+  // 否则 `while (to - cursor > max)` 会在行长未超限的短行里直接停止，高分从句
+  // （实测 `who stayed behind`，score 0.80）根本进不了选点窗口。
+  const senseIdx = sc
+    .filter((c) => !c.hard && c.rank >= SERVICE_SENSE_THRESHOLD && c.index - start >= min && end - c.index >= min)
+    .map((c) => c.index);
+  const anchors = Array.from(new Set([...hardIdx, ...senseIdx])).sort((a, b) => a - b);
+  const bounds: number[] = [start, ...anchors, end];
+  const claimed: number[] = senseIdx.slice();
+  for (let i = 0; i + 1 < bounds.length; i += 1) {
+    const to = bounds[i + 1];
+    let cursor = bounds[i];
+    while (to - cursor > max) {
+      const p = pick(cursor, to);
+      if (p < 0) break;
+      claimed.push(p);
+      cursor = p;
+    }
+  }
+  return finalizeBreaks(claimed, hardIdx, start, end, min);
+}
+
 function planSentenceBreaks(
   words: WordToken[],
   text: string,
@@ -515,10 +784,17 @@ function planSentenceBreaks(
   max: number,
   allowed: ReadonlyMap<number, BreakMarker> | null = null,
   hardOffsets: ReadonlySet<number> | null = null,
-  atoms: readonly ServiceAtom[] | null = null
+  atoms: readonly ServiceAtom[] | null = null,
+  structuredCandidates: readonly ServiceCandidate[] | null = null
 ): number[] {
   const total = end - start;
   if (total <= max) return [];
+
+  // v2 契约：句法结构参与决策，走服务专属规划器（词数窗口退化为约束）。
+  // v1 契约与规则引擎继续走下方「两阶段吸附」，行为逐字节不变。
+  if (structuredCandidates) {
+    return planStructuredBreaks(words, text, start, end, min, max, structuredCandidates, atoms);
+  }
 
   // 阶段一的候选来源：
   //   allowed === null  → 规则引擎，由本模块正则枚举语法边界（enumerateGrammarCandidates）；
@@ -845,6 +1121,7 @@ export function planChunkBreaks(
   const { min, max } = normalizeLimits(settings);
   const allowed = buildCandidateMarkers(candidates);
   const hardOffsets = buildHardOffsets(candidates);
+  const structured = hasServiceStructure(candidates) ? (candidates as readonly ServiceCandidate[]) : null;
   const sentences = splitSentences(text);
 
   for (let s = 0; s < sentences.length; s += 1) {
@@ -873,7 +1150,8 @@ export function planChunkBreaks(
       max,
       allowed,
       hardOffsets,
-      atoms ?? null
+      atoms ?? null,
+      structured
     );
     for (let i = 0; i < inner.length; i += 1) {
       result.breaks.push(words[inner[i]].from);
@@ -990,6 +1268,58 @@ export function deriveLevels(
   return out;
 }
 
+/**
+ * v2 权威层级：直接采信服务端 `level`（token 到 ROOT 路径上的真实嵌套深度，可升可降）。
+ * 与 deriveLevels 的「单调栈深」根本不同：从句结束后层级必须回落，主干锚点回到 0。
+ * 句间断点仍归零；未落在候选上的断点（防御路径）沿用上一行层级。
+ */
+export function deriveServiceLevels(
+  text: string,
+  breaks: number[],
+  candidates: readonly ServiceCandidate[]
+): VstfBreak[] {
+  const byOffset = new Map<number, ServiceCandidate>();
+  for (let i = 0; i < candidates.length; i += 1) {
+    const c = candidates[i];
+    const off = Math.round(Number(c?.offset));
+    if (!Number.isFinite(off) || off <= 0 || byOffset.has(off)) continue;
+    byOffset.set(off, c);
+  }
+  const out: VstfBreak[] = [];
+  const v3 = hasServiceV3(candidates);
+  let prevLevel = 0;
+  let lineStart = 0;
+  const sorted = breaks.slice().sort((a, b) => a - b);
+  for (let i = 0; i < sorted.length; i += 1) {
+    const offset = sorted[i];
+    if (offset <= 0 || offset >= text.length) continue;
+    const c = byOffset.get(offset);
+    let level = prevLevel;
+    let marker: BreakMarker = 'plain';
+    let type: 'sense' | 'layout' = 'layout';
+    if (markerAt(text, offset, lineStart) === 'sentence') {
+      level = 0;
+      marker = 'sentence';
+      type = 'sense'; // 句界是真实语义边界，回落主干合理
+    } else if (c) {
+      const raw = Number(c.level);
+      const authoritative = Number.isFinite(raw) ? Math.max(0, Math.min(VSTF_MAX_LEVEL, Math.round(raw))) : prevLevel;
+      const score = typeof c.score === 'number' ? c.score : (Number(c.strength) || 0) / 4;
+      const role = v3 ? (typeof c.levelRole === 'string' ? c.levelRole : 'inherit') : (c.root === true ? 'trunk' : 'clause');
+      // v3 两级断点：sense 用服务端权威层级；layout（版式补断）一律继承上一行，
+      // 不再让 pp / coord / punct / plain 的版式断点抬升缩进、污染阶梯。
+      const isSense = !v3 || (role !== 'inherit' && score >= SERVICE_SENSE_THRESHOLD);
+      level = v3 && !isSense ? prevLevel : authoritative;
+      type = isSense ? 'sense' : 'layout';
+      marker = c.root === true ? 'trunk' : depToMarker(c.dep);
+    }
+    out.push({ offset, level, marker, ...(v3 ? { type } : {}) });
+    prevLevel = level;
+    lineStart = offset;
+  }
+  return out;
+}
+
 /** 由「断点 + 层级」切出行区间（不依赖 DOM）。 */
 export function linesFromBreaks(text: string, breaks: VstfBreak[]): VstfLine[] {
   const length = text ? text.length : 0;
@@ -1027,7 +1357,9 @@ export function planVstfLines(
 ): VstfPlan {
   const engine: 'rule' | 'service' = Array.isArray(candidates) ? 'service' : 'rule';
   const plan = planChunkBreaks(text, settings, candidates, atoms);
-  const breaks = deriveLevels(text, plan.breaks, buildDepMarkers(candidates));
+  const breaks = hasServiceStructure(candidates) && candidates
+    ? deriveServiceLevels(text, plan.breaks, candidates)
+    : deriveLevels(text, plan.breaks, buildDepMarkers(candidates));
   return { lines: linesFromBreaks(text, breaks), breaks, engine };
 }
 
@@ -1050,9 +1382,11 @@ export class RuleBreakProvider implements BreakProvider {
 /**
  * 本地 spaCy 句法服务引擎。
  *
- * 职责边界：服务端只做「语法边界候选」（POST /candidates），**不做**词数窗口、不做吸附合并、
- * 不做断行决策；候选拿到后交给与本模块规则引擎**同一套** planVstfLines / planSentenceBreaks 处理，
- * 因此两引擎的断点位置与层级口径天然一致（仅阶段一的候选来源不同）。
+ * 职责边界（v2 修订）：服务端提供**结构化的句法成分**（span / kind / strength / 权威 level），
+ * 仍不做词数窗口与断行决策；但候选拿到后不再塞进规则引擎的窗口吸附，而是由本模块
+ * 的 planStructuredBreaks 做「成分完整优先」切块、deriveServiceLevels 采信权威层级。
+ * 这正是 2026-12-30 架构审查的修复点：v1 让 spaCy 只决定「哪里允许断」、6 词窗口
+ * 决定「断在哪里」，服务模式相对规则引擎没有精度增益。
  *
  * 时序方案（onPostProcess 同步、fetch 异步）：「异步后重排 + 整篇预取 + 结果缓存」，见 features/chunk.ts applyChunkAsync：
  *   1) 预取：一次拿到整篇所有块的候选（限并发 4），把 N 次串行 RTT 压成 1 批；
@@ -1098,6 +1432,21 @@ export class HttpBreakProvider implements BreakProvider {
         signal: ctl ? ctl.signal : undefined,
       });
       ok = Boolean(res && res.ok);
+      if (ok && res && typeof res.json === 'function') {
+        try {
+          const info = (await res.json()) as Record<string, unknown>;
+          serviceInfo = {
+            ...serviceInfo,
+            ...(typeof info?.contract === 'string' ? { contract: info.contract } : {}),
+            ...(typeof info?.configVersion === 'string' ? { configVersion: info.configVersion } : {}),
+            ...(typeof info?.model === 'string' ? { model: info.model } : {}),
+            ...(typeof info?.spacy_version === 'string' ? { spacyVersion: info.spacy_version } : {}),
+            ...(typeof info?.maxLevel === 'number' ? { maxLevel: info.maxLevel } : {}),
+          };
+        } catch {
+          // /health 元数据解析失败不影响探活结论
+        }
+      }
     } catch {
       ok = false;
     } finally {
@@ -1157,7 +1506,18 @@ export class HttpBreakProvider implements BreakProvider {
     const hit = this.cache.get(cacheKeyOf(text, settings));
     if (hit) return hit.slice();
     if (!(await this.probe())) throw new Error('vstf service not ready');
-    const { candidates, atoms } = await this.requestCandidates(text);
+    const { candidates, atoms, meta } = await this.requestCandidates(text);
+    if (meta && typeof meta === 'object') {
+      const m = meta as Record<string, unknown>;
+      serviceInfo = {
+        ...serviceInfo,
+        ...(typeof m.contract === 'string' ? { contract: m.contract } : {}),
+        ...(typeof m.configVersion === 'string' ? { configVersion: m.configVersion } : {}),
+        ...(typeof m.model === 'string' ? { model: m.model } : {}),
+        ...(typeof m.candidateCount === 'number' ? { candidateCount: m.candidateCount } : {}),
+        ...(typeof m.sentenceCount === 'number' ? { sentenceCount: m.sentenceCount } : {}),
+      };
+    }
     const breaks = planVstfLines(text, settings, candidates, atoms).breaks;
     this.remember(text, settings, breaks);
     return breaks.slice();
@@ -1168,10 +1528,10 @@ export class HttpBreakProvider implements BreakProvider {
     this.cache.clear();
   }
 
-  /** 请求 `POST /candidates`：只取语法边界候选 + 原子名词块，断行决策留在本地。 */
+  /** 请求 `POST /candidates`：取语法边界候选 + 原子名词块 + v3 契约状态。 */
   private async requestCandidates(
     text: string
-  ): Promise<{ candidates: ServiceCandidate[]; atoms: ServiceAtom[] }> {
+  ): Promise<{ candidates: ServiceCandidate[]; atoms: ServiceAtom[]; meta: Record<string, unknown> | null }> {
     const f = fetchOf();
     if (!f) throw new Error('vstf service unavailable: no fetch');
     const ctl = this.makeAbort();
@@ -1183,8 +1543,9 @@ export class HttpBreakProvider implements BreakProvider {
         signal: ctl ? ctl.signal : undefined,
       });
       if (!res || !res.ok) throw new Error(`vstf candidates responded ${res ? res.status : 'n/a'}`);
-      const data = (await res.json()) as { candidates?: unknown; atoms?: unknown };
-      return { candidates: normalizeCandidates(data?.candidates), atoms: normalizeAtoms(data?.atoms) };
+      const data = (await res.json()) as { candidates?: unknown; atoms?: unknown; meta?: unknown };
+      const meta = data?.meta && typeof data.meta === 'object' ? data.meta as Record<string, unknown> : null;
+      return { candidates: normalizeCandidates(data?.candidates), atoms: normalizeAtoms(data?.atoms), meta };
     } finally {
       this.clearAbort(ctl);
     }
@@ -1226,6 +1587,26 @@ export class HttpBreakProvider implements BreakProvider {
 
 /** 探活结果（模块级，跨 provider 实例共享）。 */
 let serviceHealth: { ok: boolean; at: number } | null = null;
+
+/** v3：/health 与 /candidates meta 的只读状态快照，供诊断与断言消费。 */
+export interface VstfServiceInfo {
+  contract?: string;
+  configVersion?: string;
+  model?: string;
+  spacyVersion?: string;
+  maxLevel?: number;
+  candidateCount?: number;
+  sentenceCount?: number;
+}
+let serviceInfo: VstfServiceInfo = {};
+/** 只读服务状态（契约版本、模型、配置版本、最近一次候选数）。 */
+export function getVstfServiceInfo(): VstfServiceInfo {
+  return { ...serviceInfo };
+}
+/** 测试隔离用：清空探活与状态快照。 */
+export function resetVstfServiceInfo(): void {
+  serviceInfo = {};
+}
 
 /** 清空探活缓存：测试隔离用，也用于服务重启后强制重探。 */
 export function resetVstfServiceHealth(): void {
@@ -1271,6 +1652,13 @@ function normalizeCandidates(raw: unknown): ServiceCandidate[] {
       token?: unknown;
       hard?: unknown;
       root?: unknown;
+      span?: unknown;
+      kind?: unknown;
+      strength?: unknown;
+      score?: unknown;
+      constituent?: unknown;
+      spanWords?: unknown;
+      levelRole?: unknown;
     };
     const offset = Number(item?.offset);
     if (!Number.isFinite(offset) || offset <= 0) continue;
@@ -1278,6 +1666,24 @@ function normalizeCandidates(raw: unknown): ServiceCandidate[] {
     const level = Number.isFinite(levelRaw)
       ? Math.max(0, Math.min(VSTF_MAX_LEVEL, Math.round(levelRaw)))
       : 0;
+    const spanRaw = Array.isArray(item?.span) ? (item.span as unknown[]) : null;
+    const spanStart = spanRaw ? Number(spanRaw[0]) : NaN;
+    const spanEnd = spanRaw ? Number(spanRaw[1]) : NaN;
+    const span: [number, number] | undefined =
+      spanRaw && Number.isFinite(spanStart) && Number.isFinite(spanEnd) && spanEnd > spanStart
+        ? [Math.round(spanStart), Math.round(spanEnd)]
+        : undefined;
+    // 注意：不能用 Number(item?.strength) —— null 会变成 0，把 v1 契约误判成 v2。
+    const strengthRaw = typeof item?.strength === 'number' ? item.strength : NaN;
+    const scoreRaw = typeof item?.score === 'number' ? item.score : NaN;
+    const consRaw = Array.isArray(item?.constituent) ? item.constituent as unknown[] : null;
+    const consStart = consRaw ? Number(consRaw[0]) : NaN;
+    const consEnd = consRaw ? Number(consRaw[1]) : NaN;
+    const constituent: [number, number] | undefined =
+      consRaw && Number.isFinite(consStart) && Number.isFinite(consEnd) && consEnd > consStart
+        ? [Math.round(consStart), Math.round(consEnd)]
+        : undefined;
+    const wordsRaw = Number(item?.spanWords);
     out.push({
       offset: Math.round(offset),
       level,
@@ -1285,6 +1691,13 @@ function normalizeCandidates(raw: unknown): ServiceCandidate[] {
       token: typeof item?.token === 'string' ? item.token : '',
       hard: item?.hard === true,
       root: item?.root === true,
+      ...(span ? { span } : {}),
+      ...(typeof item?.kind === 'string' ? { kind: item.kind } : {}),
+      ...(Number.isFinite(strengthRaw) ? { strength: strengthRaw } : {}),
+      ...(Number.isFinite(scoreRaw) ? { score: scoreRaw } : {}),
+      ...(constituent ? { constituent } : {}),
+      ...(Number.isFinite(wordsRaw) && wordsRaw >= 0 ? { spanWords: Math.round(wordsRaw) } : {}),
+      ...(typeof item?.levelRole === 'string' ? { levelRole: item.levelRole } : {}),
     });
   }
   out.sort((a, b) => a.offset - b.offset);
