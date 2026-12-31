@@ -68,7 +68,7 @@
     "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
   "blocked": [],
-  "next_action": "S11 已交付、部署并完成 CDP 真机验收（PASS，见 output/S11-CDP-ACCEPTANCE-20261231.md）。全阶段修复闭环完成。待办（用户裁决）：① 金标从 61 扩到几百条后再评估轻量打分器（61 条 LR 交叉验证 AUC 仅 0.650）；② en_core_web_md/trf 或自定义从句组件替代 _spine_verbs 启发式；③ chunk.engine / gap 死字段与状态栏口径；④ 用 /config 扫参数打磨版式补断裸尾（真机见 to include several regional chapters that）；⑤ 重载后 9s 内探活竞态；⑥ 变更未提交 git。",
+  "next_action": "S11 已交付、部署并完成 CDP 真机验收（PASS，见 output/S11-CDP-ACCEPTANCE-20261231.md）。全阶段修复闭环完成。待办（用户裁决）：① 金标从 61 扩到几百条后再评估轻量打分器（61 条 LR 交叉验证 AUC 仅 0.650）；② en_core_web_md/trf 或自定义从句组件替代 _spine_verbs 启发式；③ chunk.engine / gap 死字段与状态栏口径；④ 用 /config 扫参数打磨版式补断裸尾（真机见 to include several regional chapters that）；⑤ 重载后 9s 内探活竞态。变更已提交并推送（07afaec 核心 / 9b0f714 报告），工作区仅剩未跟踪 output/evidence-20261230/（20M 截图，按约定排除）。",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
     "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
@@ -87,7 +87,8 @@
     "2026-12-30 22:4x：S10 修复完成。关键环境事实再确认一次——改写 main.js 后必须整窗重载（Page.reload），disable/enablePlugin 是假重载；重载后 chunkSession 清空属设计行为，需重新触发 F3 渲染才能采集 DOM 切块行。",
     "2026-12-31 23:2x：S11 完成。关键实证结论——不能直接删词数硬约束（max=1000 时召回 3.3%）；纯结构 DP 最好仅 91.8% 召回；金标是每行 3-5 词的密集标注，116 行需 109 断点而金标仅 61，故精确率 0.55 是版式节奏的必然。正确形态是词数节奏退为呈现目标、选点权完全交给结构分数 + 语义锚点硬保底。",
     "2026-12-31 23:2x：改 main.js 后须整窗重载（Page.reload）；当前环境 Obsidian 未运行、CDP 9222 未监听，真机验收待环境恢复。",
-    "2026-12-31 23:3x：CDP 真机验收补完并通过。环境启动关键事实——宿主注入 ELECTRON_RUN_AS_NODE=1，open --args 不传参，直接二进制启动会因 Electron 沙箱初始化失败导致 GPU 退出；最终 env -u ELECTRON_RUN_AS_NODE -u DYLD_* 后直启二进制加 --remote-debugging-port=9222 --no-sandbox 成功。真机：同语料 122 行 padding 严格 level×16，DOM 与离线复算 120/120 一致，sense 51 / layout 61 且 layout 抬升 0，运行时 0 报错；重载后 9s 内存在探活竞态（状态栏短暂显示规则），rescan 命令后回到 service。"
+    "2026-12-31 23:3x：CDP 真机验收补完并通过。环境启动关键事实——宿主注入 ELECTRON_RUN_AS_NODE=1，open --args 不传参，直接二进制启动会因 Electron 沙箱初始化失败导致 GPU 退出；最终 env -u ELECTRON_RUN_AS_NODE -u DYLD_* 后直启二进制加 --remote-debugging-port=9222 --no-sandbox 成功。真机：同语料 122 行 padding 严格 level×16，DOM 与离线复算 120/120 一致，sense 51 / layout 61 且 layout 抬升 0，运行时 0 报错；重载后 9s 内存在探活竞态（状态栏短暂显示规则），rescan 命令后回到 service。",
+    "2026-12-31 23:4x：S10/S11 全量变更提交并推送至 origin/main（07afaec 核心与门禁 1361 插入 / 9b0f714 报告文档 1044 插入），推送 8759df9..9b0f714；按约定排除 output/evidence-20261230/（20M / 86 文件截图），未用 git add .。"
   ],
   "stage_progress": {
     "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
