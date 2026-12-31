@@ -81,8 +81,20 @@ v3 起 `contract` / `configVersion` / `model` 等状态会被客户端 `getVstfS
 ### `GET /config` 与 `PUT /config`
 
 返回/合并版本化配置（打分权重 `score`、`senseThreshold`、`layoutTargetWords`）；
-PUT 补丁后 `version` 自动递增。`POST /candidates` 也可带 `overrides` 做请求级覆盖，
+PUT 补丁后 `version` 自动递增。PUT 请求体必须带 `patch` 包装：
+
+```json
+{"patch": {"senseThreshold": 0.9, "layoutTargetWords": 4}}
+```
+
+`senseThreshold` 决定哪些高分候选成为语义锚点（sense），`layoutTargetWords` 是版式节奏上界
+（客户端滑块的 `maxWordsPerChunk` 可更紧，服务配置只收紧不放宽）。两者此前只是纸面配置，
+S12 起由 `/candidates` 的 `meta` 下达到客户端规划器，`/health` 同样暴露；客户端缓存键含参数指纹，
+配置热更新后旧规划结果自动失效。`POST /candidates` 也可带 `overrides` 做请求级覆盖，
 评估脚本可据此扫参数出对照表，无需重启服务。
+
+实测 A/B/C（同一段落，`HttpBreakProvider.sync` 生产链路）：默认 `0.45/6` → 17 断点；
+`senseThreshold=0.9` → 16 断点；再 `layoutTargetWords=4` → 20 断点，参数确实驱动选点。
 
 ### `POST /candidates`
 
@@ -123,6 +135,7 @@ v3 新增字段（响应还带 `sentences:[[start,end]]` 与 `meta`）：
 - `levelRole`：`clause` / `trunk` 可改变缩进层级；`inherit` 必须继承上一行层级。
   逗号后关系代词领起的真实从句即使被句读分支记成 `kind=punct`，也会被升级为 `clause`
 - `meta`：`contract` / `configVersion` / `model` / `candidateCount` / `sentenceCount` / `scoreBaselineAuc`
+  / `senseThreshold` / `layoutTargetWords`（后两项由客户端消费，用于 `/config` 热更新）
 
 ## 层级算法
 

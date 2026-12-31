@@ -764,6 +764,9 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
         "candidateCount": len(out),
         "sentenceCount": len(sentences),
         "scoreBaselineAuc": 0.868,
+        # 让 /config 的阈值真正下达到客户端规划器（此前仅为纸面配置）
+        "senseThreshold": cfg.get("senseThreshold", 0.45),
+        "layoutTargetWords": cfg.get("layoutTargetWords", 6),
     }
     return out, len(sentences), atoms, sentences, meta
 
@@ -783,6 +786,8 @@ def health():
         "maxLevel": MAX_LEVEL,
         "contract": CONFIG.get("contract", "v3"),
         "configVersion": CONFIG.get("version", "v3.0"),
+        "senseThreshold": CONFIG.get("senseThreshold", 0.45),
+        "layoutTargetWords": CONFIG.get("layoutTargetWords", 6),
     }
 
 

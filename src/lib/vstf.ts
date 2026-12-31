@@ -138,8 +138,17 @@ const NEST_STARTERS: ReadonlySet<string> = new Set<string>([
 /** 松弛余量：硬窗口内无语法候选时，允许越过 max 的词数上限（换取更自然的意群）。 */
 const SLACK_WORDS = 2;
 
-/** v3：结构分数达到该值才算语义断点（sense）；低于它属于版式补断（layout），继承上一行层级。 */
-const SERVICE_SENSE_THRESHOLD = 0.45;
+/** v3 默认语义阈值 / 版式目标词数；运行态由 /candidates meta（/config 热更新）覆盖。 */
+const DEFAULT_SERVICE_SENSE_THRESHOLD = 0.45;
+const DEFAULT_LAYOUT_TARGET_WORDS = 6;
+/**
+ * 运行态服务参数：HttpBreakProvider 消费 /candidates meta 写入，服务未连通时回退默认值。
+ * 这样 /config 的 senseThreshold / layoutTargetWords 才真正参与选点，而非纸面配置。
+ */
+const runtimeServiceConfig = {
+  senseThreshold: DEFAULT_SERVICE_SENSE_THRESHOLD,
+  layoutTargetWords: DEFAULT_LAYOUT_TARGET_WORDS,
+};
 
 /** 短语闭包阈值：`of` 左侧片段不足该词数时，不把 of 作为断点候选（`A of B` 不拆）。 */
 const OF_MIN_LEFT = 5;
@@ -192,6 +201,8 @@ const NO_LINE_END_WORDS: ReadonlySet<string> = new Set<string>([
   'some', 'any', 'no', 'every', 'each', 'both', 'all', 'either', 'neither',
   // 并列连词（连词须领起新行）
   ...COORDINATORS,
+  // 关系词 / 从属标记（定语从句引导词必须领起新行，不能吊在上一行尾）
+  ...RELATIVES,
   // 核心介词（介词短语不拆：不许介词吊在行尾）
   'of', 'in', 'on', 'at', 'by', 'with', 'from', 'to', 'into', 'about', 'over', 'under', 'between', 'through', 'for',
   // 助动词 / 系动词
@@ -757,9 +768,23 @@ function planStructuredBreaks(
   // 否则 `while (to - cursor > max)` 会在行长未超限的短行里直接停止，高分从句
   // （实测 `who stayed behind`，score 0.80）根本进不了选点窗口。
   const senseIdx = sc
-    .filter((c) => !c.hard && c.rank >= SERVICE_SENSE_THRESHOLD && c.index - start >= min && end - c.index >= min)
+    .filter((c) => !c.hard && c.rank >= runtimeServiceConfig.senseThreshold && c.index - start >= min && end - c.index >= min)
     .map((c) => c.index);
-  const anchors = Array.from(new Set([...hardIdx, ...senseIdx])).sort((a, b) => a - b);
+  // 锚点冲突消解：hard 与 sense 相距不足 min 词时，保留结构分数更高者。
+  // 实测 `that had previously operated`（clause 0.850）被紧邻 1 词的 trunk 锚点
+  // （0.430）在 finalizeBreaks 的「近邻硬断点优先」里挤掉，断点落在关系代词
+  // that 之后形成裸功能词行尾；此处让高分语义锚点胜出，版式不再被低分主干误判带偏。
+  const rankByIndex = new Map<number, number>();
+  for (const c of sc) rankByIndex.set(c.index, c.rank);
+  const hardIdxEffective = hardIdx.map((h) => {
+    const near = senseIdx.find((s) => s !== h && Math.abs(s - h) < min);
+    if (near === undefined) return h;
+    // 只在该 hard 会留下裸功能词行尾、且邻近语义锚点分数明显更高时，把断点吸附过去。
+    // 不删断点（保持召回），只改位置；避免把主干锚点整个挤掉造成阶梯/召回回归。
+    if (!isBadLineEnd(words[h - 1]?.text ?? '')) return h;
+    return (rankByIndex.get(h) ?? 0) + 0.05 < (rankByIndex.get(near) ?? 0) ? near : h;
+  });
+  const anchors = Array.from(new Set([...hardIdxEffective, ...senseIdx])).sort((a, b) => a - b);
   const bounds: number[] = [start, ...anchors, end];
   const claimed: number[] = senseIdx.slice();
   for (let i = 0; i + 1 < bounds.length; i += 1) {
@@ -772,7 +797,7 @@ function planStructuredBreaks(
       cursor = p;
     }
   }
-  return finalizeBreaks(claimed, hardIdx, start, end, min);
+  return finalizeBreaks(claimed, hardIdxEffective, start, end, min);
 }
 
 function planSentenceBreaks(
@@ -1308,7 +1333,7 @@ export function deriveServiceLevels(
       const role = v3 ? (typeof c.levelRole === 'string' ? c.levelRole : 'inherit') : (c.root === true ? 'trunk' : 'clause');
       // v3 两级断点：sense 用服务端权威层级；layout（版式补断）一律继承上一行，
       // 不再让 pp / coord / punct / plain 的版式断点抬升缩进、污染阶梯。
-      const isSense = !v3 || (role !== 'inherit' && score >= SERVICE_SENSE_THRESHOLD);
+      const isSense = !v3 || (role !== 'inherit' && score >= runtimeServiceConfig.senseThreshold);
       level = v3 && !isSense ? prevLevel : authoritative;
       type = isSense ? 'sense' : 'layout';
       marker = c.root === true ? 'trunk' : depToMarker(c.dep);
@@ -1410,6 +1435,26 @@ export class HttpBreakProvider implements BreakProvider {
   /** 最近一次 prefetch 的真实失败块数（0 表示全部取到）：集成层据此把预取失败计入服务可用性。 */
   prefetchFailures = 0;
 
+  /** 上次落地规划缓存时使用的 /config 参数指纹；参数热更新后需使旧缓存失效。 */
+  private configStamp = '';
+
+  /** 配置热更新后清空规划缓存，避免沿用旧阈值算出的断点。 */
+  private applyConfigStamp(): void {
+    const stamp = `${runtimeServiceConfig.senseThreshold}|${runtimeServiceConfig.layoutTargetWords}`;
+    if (stamp !== this.configStamp) {
+      this.configStamp = stamp;
+      this.clearCache();
+    }
+  }
+
+  /** layoutTargetWords 作为版式节奏上界：客户端滑块可更紧，服务配置只收紧不放宽。 */
+  private effectiveSettings(settings: ChunkSettings): ChunkSettings {
+    return {
+      ...settings,
+      maxWordsPerChunk: Math.max(1, Math.min(settings.maxWordsPerChunk, runtimeServiceConfig.layoutTargetWords)),
+    };
+  }
+
   constructor(
     private readonly base: string = VSTF_SERVICE_BASE,
     private readonly timeoutMs = 1200
@@ -1435,14 +1480,7 @@ export class HttpBreakProvider implements BreakProvider {
       if (ok && res && typeof res.json === 'function') {
         try {
           const info = (await res.json()) as Record<string, unknown>;
-          serviceInfo = {
-            ...serviceInfo,
-            ...(typeof info?.contract === 'string' ? { contract: info.contract } : {}),
-            ...(typeof info?.configVersion === 'string' ? { configVersion: info.configVersion } : {}),
-            ...(typeof info?.model === 'string' ? { model: info.model } : {}),
-            ...(typeof info?.spacy_version === 'string' ? { spacyVersion: info.spacy_version } : {}),
-            ...(typeof info?.maxLevel === 'number' ? { maxLevel: info.maxLevel } : {}),
-          };
+          applyServiceParams(info);
         } catch {
           // /health 元数据解析失败不影响探活结论
         }
@@ -1476,6 +1514,7 @@ export class HttpBreakProvider implements BreakProvider {
       this.prefetchFailures = pending.length;
       return 0;
     }
+    this.applyConfigStamp();
 
     let filled = 0;
     let failed = 0;
@@ -1486,7 +1525,7 @@ export class HttpBreakProvider implements BreakProvider {
         cursor += 1;
         try {
           const { candidates, atoms } = await this.requestCandidates(text);
-          this.remember(text, settings, planVstfLines(text, settings, candidates, atoms).breaks);
+          this.remember(text, settings, planVstfLines(text, this.effectiveSettings(settings), candidates, atoms).breaks);
           filled += 1;
         } catch {
           // 单块预取失败不阻断其它块，逐块 sync 时再走降级；失败块数记入 prefetchFailures。
@@ -1503,22 +1542,18 @@ export class HttpBreakProvider implements BreakProvider {
   }
 
   async sync(text: string, settings: ChunkSettings): Promise<VstfBreak[]> {
+    // 先消费 /health 的 /config 参数（TTL 内零成本），再按参数指纹使旧规划缓存失效，
+    // 保证 /config 热更新不会被缓存命中挡住；服务不可用时仍保留缓存命中降级能力。
+    await this.probe();
+    this.applyConfigStamp();
     const hit = this.cache.get(cacheKeyOf(text, settings));
     if (hit) return hit.slice();
     if (!(await this.probe())) throw new Error('vstf service not ready');
     const { candidates, atoms, meta } = await this.requestCandidates(text);
-    if (meta && typeof meta === 'object') {
-      const m = meta as Record<string, unknown>;
-      serviceInfo = {
-        ...serviceInfo,
-        ...(typeof m.contract === 'string' ? { contract: m.contract } : {}),
-        ...(typeof m.configVersion === 'string' ? { configVersion: m.configVersion } : {}),
-        ...(typeof m.model === 'string' ? { model: m.model } : {}),
-        ...(typeof m.candidateCount === 'number' ? { candidateCount: m.candidateCount } : {}),
-        ...(typeof m.sentenceCount === 'number' ? { sentenceCount: m.sentenceCount } : {}),
-      };
-    }
-    const breaks = planVstfLines(text, settings, candidates, atoms).breaks;
+    if (meta && typeof meta === 'object') applyServiceParams(meta as Record<string, unknown>);
+    this.applyConfigStamp();
+    const effective = this.effectiveSettings(settings);
+    const breaks = planVstfLines(text, effective, candidates, atoms).breaks;
     this.remember(text, settings, breaks);
     return breaks.slice();
   }
@@ -1597,6 +1632,8 @@ export interface VstfServiceInfo {
   maxLevel?: number;
   candidateCount?: number;
   sentenceCount?: number;
+  senseThreshold?: number;
+  layoutTargetWords?: number;
 }
 let serviceInfo: VstfServiceInfo = {};
 /** 只读服务状态（契约版本、模型、配置版本、最近一次候选数）。 */
@@ -1606,6 +1643,33 @@ export function getVstfServiceInfo(): VstfServiceInfo {
 /** 测试隔离用：清空探活与状态快照。 */
 export function resetVstfServiceInfo(): void {
   serviceInfo = {};
+  runtimeServiceConfig.senseThreshold = DEFAULT_SERVICE_SENSE_THRESHOLD;
+  runtimeServiceConfig.layoutTargetWords = DEFAULT_LAYOUT_TARGET_WORDS;
+}
+
+/**
+ * 消费 /health 或 /candidates meta：写入只读状态快照，并把 /config 的
+ * senseThreshold / layoutTargetWords 接通到运行态规划参数。
+ */
+function applyServiceParams(m: Record<string, unknown>): void {
+  serviceInfo = {
+    ...serviceInfo,
+    ...(typeof m.contract === 'string' ? { contract: m.contract } : {}),
+    ...(typeof m.configVersion === 'string' ? { configVersion: m.configVersion } : {}),
+    ...(typeof m.model === 'string' ? { model: m.model } : {}),
+    ...(typeof m.spacy_version === 'string' ? { spacyVersion: m.spacy_version } : {}),
+    ...(typeof m.maxLevel === 'number' ? { maxLevel: m.maxLevel } : {}),
+    ...(typeof m.candidateCount === 'number' ? { candidateCount: m.candidateCount } : {}),
+    ...(typeof m.sentenceCount === 'number' ? { sentenceCount: m.sentenceCount } : {}),
+    ...(typeof m.senseThreshold === 'number' ? { senseThreshold: m.senseThreshold } : {}),
+    ...(typeof m.layoutTargetWords === 'number' ? { layoutTargetWords: m.layoutTargetWords } : {}),
+  };
+  if (typeof m.senseThreshold === 'number' && Number.isFinite(m.senseThreshold)) {
+    runtimeServiceConfig.senseThreshold = Math.max(0, Math.min(1, m.senseThreshold));
+  }
+  if (typeof m.layoutTargetWords === 'number' && Number.isFinite(m.layoutTargetWords)) {
+    runtimeServiceConfig.layoutTargetWords = Math.max(2, Math.min(20, Math.round(m.layoutTargetWords)));
+  }
 }
 
 /** 清空探活缓存：测试隔离用，也用于服务重启后强制重探。 */
@@ -1622,7 +1686,8 @@ function fetchOf(): typeof fetch | null {
 /** 缓存键：窗口参数 + 原文（同一段文本在不同 min/max 下结果不同）。 */
 function cacheKeyOf(text: string, settings: ChunkSettings): string {
   const { min, max } = normalizeLimits(settings);
-  return `${min}:${max}\u0000${text}`;
+  // 参数指纹入键：/config 热更新后不会误命中旧阈值算出的断点。
+  return `${min}:${max}\u0000${runtimeServiceConfig.senseThreshold}:${runtimeServiceConfig.layoutTargetWords}\u0000${text}`;
 }
 
 /** 原子名词块规整：只接受正长度区间，非法项丢弃。 */
