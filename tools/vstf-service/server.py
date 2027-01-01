@@ -280,6 +280,151 @@ def _candidate_strength(kind: str, hard: bool) -> int:
 _RELATIVE_WORDS = {"that", "which", "who", "whom", "whose", "where", "when", "why", "how"}
 _SUBORDINATING_WORDS = {"after", "before", "because", "although", "though", "while", "if", "when", "as", "since", "unless", "until"}
 
+# ── S14：把 spaCy 已有信号吃干吃净 ─────────────────────────────────────────
+# token.morph（VerbForm=Fin/Inf/Part）比 tag 集合更可靠：
+#   - tag=VB 既可能是限定（祈使/虚拟）也可能是 to 不定式 / 助动词后原形；
+#   - 倒装/助动词后实义动词会被标成 Inf（did the public realize → realize 是 VerbForm=Inf）。
+FINITE_AUX_DEPS = {"aux", "auxpass"}
+CLAUSE_HEAD_DEPS = {"advcl", "acl", "relcl", "ccomp", "xcomp", "csubj", "csubjpass"}
+
+
+def _morph_fin(tok) -> bool:
+    return "Fin" in tok.morph.get("VerbForm", [])
+
+
+def _is_finite(tok) -> bool:
+    """限定谓语（含「限定助动词 + 非限定实义动词」构成的复合谓语）。"""
+    if tok.pos_ not in {"VERB", "AUX"}:
+        return False
+    vf = tok.morph.get("VerbForm", [])
+    if "Fin" in vf:
+        return True
+    if "Inf" in vf or "Part" in vf:
+        # did realize / has reshaped / was released：限定信息在助动词上
+        return any(ch.dep_ in FINITE_AUX_DEPS and _morph_fin(ch) for ch in tok.children)
+    return tok.tag_ in {"VBD", "VBP", "VBZ"}
+
+
+def _is_clause_verb(tok) -> bool:
+    """能承担从句/主句谓语的动词（排除 aux 本身）。"""
+    if tok.pos_ not in {"VERB", "AUX"} or tok.dep_ in FINITE_AUX_DEPS:
+        return False
+    if _is_finite(tok):
+        return True
+    # sm 会把过去式主句谓语误标成 VBN（`... slowly lost its focus` 的 lost）：
+    # 既然是整句 ROOT，就按主句谓语处理，不能让主干层级丢失。
+    if tok.dep_ == "ROOT" and tok.pos_ == "VERB":
+        return True
+    return tok.tag_ in CLAUSE_VERB_TAGS
+
+
+def _clause_head(tok):
+    """若 tok 是助动词，返回它所属的实义谓语；否则返回自身。"""
+    if tok.dep_ in FINITE_AUX_DEPS and tok.head is not None and tok.head is not tok:
+        return tok.head
+    return tok
+
+
+def _clause_anchor_info(tok):
+    """tok 是否领起一个从句：返回 (clause_dep, clause_head)；否则 (None, None)。
+
+    覆盖两类容易漏的从句起首（G2/G5 根因）：
+      - 非限定谓词直接起首（`, having reviewed ...`, `, exhausted by ...`）：tok 自身 dep=advcl/acl；
+      - 助动词起首（`was released` / `has reshaped`）：tok dep=aux/auxpass，其 head 才是从句谓词。
+    """
+    head = _clause_head(tok)
+    base = _effective_dep(head).split(":")[0]
+    if base in {"advcl", "acl", "relcl", "ccomp", "xcomp", "csubj", "csubjpass"}:
+        return base, head
+    if base == "mark":
+        h2 = head.head
+        if h2 is not None and h2 is not head:
+            b2 = _effective_dep(h2).split(":")[0]
+            if b2 in {"advcl", "acl", "relcl", "ccomp", "xcomp", "csubj", "csubjpass"}:
+                return b2, h2
+        return "advcl", head
+    return None, None
+
+
+def _has_own_subject(tok) -> bool:
+    return any(ch.dep_ in {"nsubj", "nsubjpass", "expl"} for ch in tok.children)
+
+
+def _coord_clause_target(tok):
+    """协调连词（cc/preconj/advmod CCONJ）后面是否跟着「带自己主语的并列分句」。
+
+    `He arrived and she left.` / `..., yet it imposes ...`：
+    en_core_web_sm 把 and 挂在第一个 conjunct 上、把 left 标成 conj，
+    只看 conj 会漏掉「并列分句应另起一行且回到父句层级」。返回那个 conj 谓词。
+    """
+    if tok.pos_ != "CCONJ":
+        return None
+    head = tok.head
+    if head is None or head is tok:
+        return None
+    for ch in head.children:
+        if ch is tok or ch.i <= tok.i or ch.dep_ != "conj":
+            continue
+        if ch.pos_ in {"VERB", "AUX"} and _has_own_subject(ch):
+            return ch
+    return None
+
+
+# 固定多词功能短语：内部不可断行（`because of` / `according to` / `such as`）。
+# 比较结构 `more than` / `rather than` 刻意不收：than 领起的比较从句本身是语义断点。
+FIXED_PHRASES = {
+    ("because", "of"), ("due", "to"), ("owing", "to"), ("instead", "of"),
+    ("in", "spite", "of"), ("in", "front", "of"), ("in", "case", "of"),
+    ("in", "terms", "of"), ("in", "addition", "to"), ("with", "respect", "to"),
+    ("on", "behalf", "of"), ("regardless", "of"), ("apart", "from"),
+    ("except", "for"), ("prior", "to"), ("thanks", "to"), ("according", "to"),
+    ("as", "well", "as"), ("as", "long", "as"), ("as", "soon", "as"),
+    ("as", "far", "as"), ("as", "if"), ("as", "though"), ("even", "though"),
+    ("even", "if"), ("such", "as"), ("in", "order", "to"), ("in", "order", "that"),
+    ("so", "that"), ("so", "far", "as"), ("as", "to"), ("as", "for"),
+    ("along", "with"), ("together", "with"), ("compared", "with"), ("compared", "to"),
+    ("up", "to"), ("out", "of"), ("next", "to"), ("based", "on"),
+    ("at", "least"), ("no", "longer"),
+}
+
+
+def _comparative_clauses(doc):
+    """than 引导的比较从句。
+
+    en_core_web_sm 常把 than 判成 prep，把比较从句主语当作 pobj：
+        than(prep) → specification(pobj) → required(acl) → last year
+    识别出从句谓语后：
+      - 在 than 处建立 clause 锚点（真实语义边界，层级 = 从句谓语层级）；
+      - 从句内部的 acl 谓语不再单独成为语义锚点（否则 `than the specification` / `required last year` 被拆开）。
+    返回 (marker_offsets: {than_offset: (verb_tok, level)}, inner_verb_offsets: set)。
+    """
+    markers = {}
+    inner = set()
+    for tok in doc:
+        if tok.text.lower() != "than":
+            continue
+        verb = None
+        if tok.dep_ == "prep":
+            pobj = next((ch for ch in tok.children if ch.dep_ == "pobj"), None)
+            if pobj is not None:
+                verb = next(
+                    (ch for ch in pobj.children
+                     if ch.dep_ in {"acl", "relcl"} and ch.pos_ in {"VERB", "AUX"}),
+                    None,
+                )
+        if verb is None:
+            for t in tok.subtree:
+                if t is tok:
+                    continue
+                if t.dep_.split(":")[0] in {"advcl", "ccomp", "acl", "relcl", "xcomp"} and _is_clause_verb(t):
+                    verb = t
+                    break
+        if verb is None:
+            continue
+        markers[tok.idx] = (verb, _indent_level(verb))
+        inner.add(verb.idx)
+    return markers, inner
+
 def _spine_verbs(doc) -> set:
     """主句主干谓语（spine）：修正 en_core_web_sm 在中心嵌套长句上的 ROOT 误判。
 
@@ -296,18 +441,39 @@ def _spine_verbs(doc) -> set:
     finite = {"VBD", "VBP", "VBZ"}
     clause_verb_tags = {"VB", "VBD", "VBP", "VBZ"}
     out = set()
+    # 名词块长度（doc.noun_chunks）：长主语触发「主谓分界」主干锚点（G7）。
+    nc_len = {}
+    try:
+        for ch in doc.noun_chunks:
+            nc_len[ch.root.i] = len([t for t in ch if not t.is_space])
+    except Exception:
+        pass
     for sent in doc.sents:
         toks = list(sent)
-        verbs = [t for t in toks if t.tag_ in finite and not t.is_space]
+        # 句首字符偏移：clause_start 是文档偏移，判断「主语是否在句首」必须相对句首，
+        # 不能与 0 比较（否则同一段落第二句起会失去锚点，行为随位置漂移）。
+        sent_start = next((t.idx for t in toks if not t.is_space), 0)
+        # 限定动词序列以 morph 的 VerbForm=Fin 为准（tag 的 VB 混杂不定式/虚拟式）；
+        # 排除 AUX / 情态动词（must/had）：它们不是主干谓语，作「最后限定动词」会把
+        # 并列从句的谓语锚到情态词上（`and they / must defend` 被拆开）。
+        verbs = [
+            t for t in toks
+            if not t.is_space and t.pos_ == "VERB" and _morph_fin(t)
+        ]
 
         # (1) ROOT 主干锚点：模型判对的 ROOT 不能只在「前面有句读」时才当主干（G4/G6 盲区）。
         #     锚点取「主句（含并列分句）的起点」，不是谓语本身 —— 否则 `yet it imposes`
         #     会断在 it 与谓语之间、`second, supply ...` 会把 `second,` 留在行尾（G8 副作用）。
         #     · 跳过前置从句（advcl/ccomp/xcomp/csubj/acl/relcl/conj/parataxis/appos）；
         #     · 并列分句的連词（yet/but/and）与前置状语（second/In 1990）属于主句起点，取最左；
-        #     · 起点为 0（主语或前导成分在句首）时，取谓语前最后一个句读之后的词（G2 的 decided）。
+        #     · 起点为句首（主语或前导成分在句首）时：
+        #         a) 主语前有句读 → 取句读后的词（G2 的 decided）；
+        #         b) 主语在句首且是长主语（≥4 词 / 名词块 ≥4 词）→ 取谓语前助动词链起点
+        #            （G7：The rapid adoption ... / has reshaped ...），短句不设锚点避免过切。
+        #     · 倒装（aux < nsubj < root，G5 / Seldom had the committee seen）→ 再锚在实义谓语，
+        #       否则最小词数窗口会把 "Seldom" 隔离成 1 词碎片。
         root = sent.root
-        if root is not None and root.tag_ in clause_verb_tags:
+        if root is not None and _is_clause_verb(root):
             skip_deps = {
                 "advcl", "ccomp", "xcomp", "csubj", "acl", "relcl", "conj", "parataxis", "appos",
             }
@@ -319,7 +485,7 @@ def _spine_verbs(doc) -> set:
                     continue
                 starts.append(_block_start(ch))
             clause_start = min(starts)
-            if clause_start == 0:
+            if clause_start <= sent_start:
                 prev_punct = None
                 for t in toks:
                     if t.idx >= root.idx:
@@ -330,9 +496,60 @@ def _spine_verbs(doc) -> set:
                     after = [t for t in toks if t.idx > prev_punct.idx]
                     if after:
                         clause_start = after[0].idx
-            if clause_start > 0:
+            root_finite = _is_finite(root)
+            if clause_start > sent_start and root_finite:
                 out.add(clause_start)
-
+            # 长主语（≥4 词）在谓语起点补主干锚点：
+            #   · 主语在句首（clause_start == sent_start）→ G7 `... / has reshaped ...`；
+            #   · 根谓语被 sm 误判成非限定（VBN/VB 且无助动词，`lost its focus`）→
+            #     只在谓语起点锚 L0，不额外切主语（避免 `the department` 被单独切出）。
+            # 有限根谓语且主语前有句读时不加（否则与金标意群冲突，S14 实证）。
+            subj = next(
+                (ch for ch in root.children if ch.dep_ in {"nsubj", "nsubjpass", "expl"}),
+                None,
+            )
+            if subj is not None:
+                subj_words = max(
+                    nc_len.get(subj.i, 0),
+                    sum(1 for t in subj.subtree if not t.is_space),
+                )
+                # 谓语后紧跟从句（concluded that / announced that / decided to）时，
+                # 紧邻的从句起点本身已是强语义锚点；再在谓语处立硬锚点会与之相距
+                # 不足 min 词互相吞并（`concluded` 1 词行吞掉 `that ...` 从句边界）。
+                close_comp = any(
+                    ch.idx > root.idx
+                    and ch.dep_.split(":")[0] in {"ccomp", "xcomp", "advcl", "csubj", "csubjpass"}
+                    and sum(
+                        1
+                        for t in toks
+                        if not t.is_space and root.idx < t.idx < _block_start(ch)
+                    )
+                    <= 1
+                    for ch in root.children
+                )
+                need_vp = (
+                    subj_words >= 4
+                    and (clause_start <= sent_start or not root_finite)
+                    and not close_comp
+                )
+                if need_vp:
+                    # 谓语起点：助动词链起点；同时把主语之后、谓语之前的
+                    # 前置副词（still / not / never / slowly）纳入谓语侧，避免
+                    # `since then still / carries ...` 把副词留在上一行（S14 B7）。
+                    pre = [
+                        ch.idx for ch in root.children
+                        if ch.idx < root.idx and (
+                            ch.dep_ in FINITE_AUX_DEPS
+                            or (
+                                ch.dep_ in {"neg", "advmod"}
+                                and ch.pos_ in {"ADV", "PART"}
+                                and ch.i > subj.i
+                            )
+                        )
+                    ]
+                    vp_start = min(pre) if pre else root.idx
+                    if vp_start > sent_start:
+                        out.add(vp_start)
         if not verbs:
             continue
         if sum(1 for t in toks if t.dep_ in ("relcl", "acl", "advcl", "mark")) < 2:
@@ -347,7 +564,7 @@ def _spine_verbs(doc) -> set:
             ):
                 is_clause_verb = True
                 break
-        if not is_clause_verb:
+        if not is_clause_verb and not (root is not None and last.i == root.i):
             out.add(last.idx)
     return out
 
@@ -403,20 +620,40 @@ def _assign_v3(cands: List["Candidate"], doc, text: str, cfg: dict) -> None:
         if tok is None:
             c.with_v3(0.0, [c.offset, c.offset], 0, "inherit")
             continue
-        st = list(tok.subtree)
+        kind = _candidate_kind(c.dep, c.root)
+        sig = tok
+        forced_role = None
+        # 助动词/并列连词起首的从句：真正领起成分的是从句谓词（was released 的 released、
+        # and she left 的 left），用它的 subtree 与依存关系打分与定角色，否则子成分长度
+        # 只有 1 个词、分数会被系统性低估（S14）。
+        if tok.dep_ in FINITE_AUX_DEPS and kind == "clause":
+            sig = _clause_head(tok)
+        else:
+            # 并列分句的协调连词可能是 dep=cc（kind coord）或句读后被记成 punct
+            # （`, and they must defend ...`）：两者都按并列分句锚点升级为 clause。
+            target = _coord_clause_target(tok)
+            if target is not None and tok.pos_ == "CCONJ":
+                kind = "clause"
+                forced_role = "clause"
+                sig = target
+        st = list(sig.subtree)
+        start_char = min(c.offset, min(x.idx for x in st)) if st else c.offset
+        end_char = max((x.idx + len(x.text) for x in st), default=c.offset)
         # 真成分区间取「以该 offset 为起点的最大成分子树」；关系代词自身的
         # subtree 只有一个词，用它表达从句会严重低估成分长度。
-        constituent = subspans.get(c.offset, [min(x.idx for x in st), max(x.idx + len(x.text) for x in st)])
-        span_words = subclen.get(c.offset, len([x for x in st if not x.is_space]))
+        constituent = subspans.get(c.offset, [start_char, end_char])
+        span_words = subclen.get(c.offset)
+        if span_words is None:
+            span_words = len([x for x in doc if start_char <= x.idx < end_char and not x.is_space])
         sub_len = span_words
-        depdist = abs(tok.i - tok.head.i)
-        finite_in = min(3, sum(1 for x in st if x.tag_ in {"VBD", "VBP", "VBZ"}))
+        dep_for_weight = _effective_dep(sig) if sig is not tok else tok.dep_
+        depdist = abs(sig.i - sig.head.i)
+        finite_in = min(3, sum(1 for x in st if _morph_fin(x)))
         afterpunct = _cut_punct_before(text, c.offset) is not None
         is_substart = c.offset in substarts
 
-        kind = _candidate_kind(c.dep, c.root)
         s = W["kind"].get(kind, 0.15)
-        s += W["dep"].get(tok.dep_, 0) + W["tag"].get(tok.tag_, 0)
+        s += W["dep"].get(dep_for_weight, 0) + W["tag"].get(tok.tag_, 0)
         if sub_len >= 6:
             s += W["subHi"]
         elif sub_len >= 3:
@@ -433,7 +670,9 @@ def _assign_v3(cands: List["Candidate"], doc, text: str, cfg: dict) -> None:
             s += W["subtree"]
         score = max(0.0, min(1.0, s))
 
-        if c.root or kind == "trunk":
+        if forced_role is not None:
+            role = forced_role
+        elif c.root or kind == "trunk":
             role = "trunk"
         elif kind == "clause":
             role = "clause"
@@ -498,6 +737,42 @@ def _noun_atoms(doc, text: str) -> List["Atom"]:
         if any(ch in HARD_PUNCT for ch in text[start:end]):
             continue
         spans.append((start, end))
+
+    # S14：把 spaCy 另外三类「成分内不可断」的信号并入原子块：
+    #   1) doc.ents      —— 命名实体（New York Times / the European Commission / April 1990）；
+    #   2) 固定多词功能短语 —— because of / according to / such as / in order to ...；
+    #   3) doc.noun_chunks —— 限定词+形容词+中心名词（≤5 词），保护基础 NP 不被拆开。
+    # 规则：块内不得含硬标点，长度有上限；块首仍可断（_inside_atom 只判严格内部）。
+    for ent in doc.ents:
+        start, end = ent.start_char, ent.end_char
+        if end - start <= 0 or end - start > 60:
+            continue
+        if sum(1 for t in ent if not t.is_space) < 2:
+            continue
+        if any(ch in HARD_PUNCT for ch in text[start:end]):
+            continue
+        spans.append((start, end))
+
+    toks = [t for t in doc if not t.is_space]
+    lowered = [t.text.lower() for t in toks]
+    for pattern in FIXED_PHRASES:
+        n = len(pattern)
+        for i in range(0, len(toks) - n + 1):
+            if tuple(lowered[i : i + n]) == pattern:
+                start = toks[i].idx
+                end = toks[i + n - 1].idx + len(toks[i + n - 1].text)
+                if end - start <= 40:
+                    spans.append((start, end))
+
+    for chunk in doc.noun_chunks:
+        n = sum(1 for t in chunk if not t.is_space)
+        start, end = chunk.start_char, chunk.end_char
+        if n < 2 or n > 5 or end - start > 40:
+            continue
+        if any(ch in HARD_PUNCT for ch in text[start:end]):
+            continue
+        spans.append((start, end))
+
     spans.sort()
     merged: List[tuple[int, int]] = []
     for start, end in spans:
@@ -575,9 +850,13 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
 
     atoms = _noun_atoms(doc, text)
     spines = _spine_verbs(doc)
+    comp_markers, comp_inner = _comparative_clauses(doc)
 
     for tok in doc:
         if tok.is_space or tok.is_punct:
+            continue
+        # 比较从句内部的 acl 谓语不再单独建候选（than 处已建 clause 锚点）
+        if tok.idx in comp_inner:
             continue
         # 候选目标：可作为语法成分起首的位置
         dep_label = _effective_dep(tok)
@@ -595,47 +874,93 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
             # 主干锚点：整句核心谓语必须自己领起一行，且层级拉回 0。
             # 判据不能用 dep_ == 'ROOT' —— 实测 en_core_web_sm 在古英语长句上会把 ROOT
             # 判给名词（段 1：ROOT='Ye'，真正的谓语 attend 被标成供给侧 conj）。
-            # 改用「句读之后 + 限定动词形态」：`..., attend to the history` / `, supplied its...`
-            # 这类位置就是主句谓词的落点，长难句的主干因此能被一眼看到。
+            # 用 morph 的 VerbForm=Fin 判定限定谓语；分词/动名词不拉回主干。
             is_root = tok.dep_ == "ROOT" or (
-                cut is not None and tok.tag_ in CLAUSE_VERB_TAGS
+                cut is not None and _is_clause_verb(tok)
             ) or tok.idx in spines
             if is_root:
                 hard = True
+            # 句读后起首的分句（`, having reviewed ...` / `, was released`）：
+            # 不能一律记成 punct/inherit —— 它领起的是真实从句（S14 G2/G5）。
+            clause_dep, clause_head = (None, None) if is_root else _clause_anchor_info(tok)
+            if clause_dep is not None:
+                cand_dep = clause_dep
+                cand_level = _indent_level(clause_head if clause_head is not None else tok)
+            elif is_root:
+                cand_dep = "root"
+                cand_level = 0
+            else:
+                cand_dep = "punct"
+                cand_level = _indent_level(tok)
             pstart = tok.idx
             if pstart > 0 and pstart not in seen_offsets:
                 seen_offsets.add(pstart)
                 out.append(
                     Candidate(
                         offset=pstart,
-                        level=0 if is_root else _indent_level(tok),
-                        dep="root" if is_root else "punct",
+                        level=cand_level,
+                        dep=cand_dep,
                         token=tok.text,
                         hard=hard,
                         root=is_root,
                     )
                 )
+        # 比较结构 than 从句锚点：than 处本身是语义边界（S14）。
+        if tok.idx in comp_markers and tok.idx not in seen_offsets:
+            _verb, lv = comp_markers[tok.idx]
+            seen_offsets.add(tok.idx)
+            out.append(
+                Candidate(
+                    offset=tok.idx,
+                    level=lv,
+                    dep="advcl",
+                    token=tok.text,
+                    hard=False,
+                    root=False,
+                )
+            )
         # 兜底锚点一：限定谓词自身起点（plain，评分最差）。
         # 谓词的 idx 常常不等于其子树起点（`in whose dominions ... begins` 的子树起点是 in），
         # 且助动词（`had` dep=aux）会被下面的 dep 白名单过滤掉。若不单独放行，
         # 「原子块 + 硬断点」把窗口夹空后就没有任何授权断点，实测出现 10-14 词长行。
         # 放在句读分支之后：句读断点已经占位时不会覆盖它的 hard/root 语义。
+        is_spine = tok.idx in spines
+        # 用 tag 白名单（VB/VBD/VBP/VBZ）而不是 _is_finite：带助动词的实义分词
+        # （reviewed）已由助动词锚点覆盖，再在分词处立 plain 候选会破坏窗口选点。
+        is_verb_anchor = tok.pos_ in {"VERB", "AUX"} and tok.tag_ in CLAUSE_VERB_TAGS
         if (
-            tok.pos_ in {"VERB", "AUX"}
-            and tok.tag_ in CLAUSE_VERB_TAGS
+            (is_spine or is_verb_anchor)
             and tok.idx > 0
             and tok.idx not in seen_offsets
             and not _inside_atom(atoms, tok.idx)
         ):
             # v2：模型漏判 ROOT 的中心嵌套长句，由 spine 把主句谓语升级为 trunk 锚点。
             # 这样 `published her findings.` 才会从 L2/L3 从句尾巴里跳回主干 L0。
-            is_spine = tok.idx in spines
+            # S14：从句的限定助动词（was released 的 was / has reshaped 的 has）是
+            # 该从句的句法起点，按从句谓词的 dep 与层级立项（clause 语义断点）。
             seen_offsets.add(tok.idx)
+            if is_spine:
+                anchor_dep = "root"
+                anchor_level = 0
+            else:
+                anchor_dep = "plain"
+                anchor_level = _indent_level(tok)
+                if tok.dep_ in FINITE_AUX_DEPS:
+                    cdep, chead = _clause_anchor_info(tok)
+                    if cdep is not None and chead is not None:
+                        cstart = _block_start(chead)
+                        # 只有从句本身还没有起点候选（句首从句 / 被否词前置到 offset 0，
+                        # 如 G5 的 Not until ... was released）时，助动词才代表该从句起点；
+                        # 否则（until the board could examine，直到 until 已有候选）
+                        # 再在 could 处立项会吞掉内部并列候选、制造行尾裸连词。
+                        if cstart == 0 or cstart not in seen_offsets:
+                            anchor_dep = cdep
+                            anchor_level = _indent_level(chead)
             out.append(
                 Candidate(
                     offset=tok.idx,
-                    level=0 if is_spine else _indent_level(tok),
-                    dep="root" if is_spine else "plain",
+                    level=anchor_level,
+                    dep=anchor_dep,
                     token=tok.text,
                     hard=is_spine,
                     root=is_spine,

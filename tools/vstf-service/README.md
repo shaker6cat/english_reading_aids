@@ -129,13 +129,32 @@ S12 起由 `/candidates` 的 `meta` 下达到客户端规划器，`/health` 同�
 v3 新增字段（响应还带 `sentences:[[start,end]]` 与 `meta`）：
 
 - `score`：连续判别分 0–1，由成分类型、真成分词数、依存距离、标点、词形态等结构特征合成；
-  离线金标校准 AUC 0.868。**窗口内选点唯一依据**，不含任何词数窗口项
+  离线金标校准 AUC 0.88（S14）。**窗口内选点唯一依据**，不含任何词数窗口项
 - `constituent`：真实 `token.subtree` 成分区间 `[start, end)`；替代近似 `span` 做成分完整优先判定
 - `spanWords`：真成分词数
 - `levelRole`：`clause` / `trunk` 可改变缩进层级；`inherit` 必须继承上一行层级。
   逗号后关系代词领起的真实从句即使被句读分支记成 `kind=punct`，也会被升级为 `clause`
 - `meta`：`contract` / `configVersion` / `model` / `candidateCount` / `sentenceCount` / `scoreBaselineAuc`
   / `senseThreshold` / `layoutTargetWords`（后两项由客户端消费，用于 `/config` 热更新）
+
+## S14：spaCy 既有信号清单（零成本，全部来自 `en_core_web_sm` 单次解析）
+
+| 信号 | 用途 | 落点 |
+| --- | --- | --- |
+| `token.morph` `VerbForm=Fin/Inf/Part` | 限定谓语判定：排除 `to` 不定式 / 助动词后原形 / 分词 | `_morph_fin` / `_is_finite` / `_is_clause_verb` |
+| `token.dep_ ∈ {aux, auxpass}` | 「限定助动词 + 非限定实义动词」复合谓语：`did realize` / `has reshaped` / `was released` | `FINITE_AUX_DEPS`、`_clause_head` |
+| 助动词后接从句（`advcl/acl/relcl/ccomp/xcomp/csubj`） | 助动词起首的从句锚点（G5 `was released`） | `_clause_anchor_info` |
+| `sent.root` | 主句主干锚点（G4/G6），起点取主句最左成分而非谓语本身 | `_spine_verbs` |
+| 主语子树 + `doc.noun_chunks` 词数 | 长主语（≥4 词）时在谓语起点补主干锚点（G7） | `_spine_verbs` / `nc_len` |
+| 倒装（`aux < nsubj < root`） | 实义谓语另立锚点，避免 `Seldom` 被切成 1 词行 | `_spine_verbs` |
+| `CCONJ` + `conj` 且带自己主语 | 并列分句升级为 `clause` 语义锚点（`He arrived and she left` / `, yet it imposes`） | `_coord_clause_target`、`_assign_v3` 强制 `forced_role=clause` |
+| `than` 比较从句（sm 常判 `than=prep → pobj → acl`） | `than` 处立 `advcl` 锚点，从句内部 `acl` 不再单独成候选 | `_comparative_clauses` |
+| `doc.ents` | 命名实体并入 `atoms`（`New York Times` / `the European Commission`） | `_noun_atoms` |
+| `doc.noun_chunks` | 2–5 词名词块并入 `atoms`，保护限定词+形容词+中心名词 | `_noun_atoms` |
+| 固定多词功能短语表 | `because of` / `according to` / `such as` / `in order to` 内部不可断（刻意不含 `more than` / `rather than`） | `FIXED_PHRASES` |
+
+设计约束：以上信号只增加「锚点候选与原子块」，不改动 v3 契约字段与客户端选点算法；
+所有候选仍受 `score` 连续判别与窗口约束，无新增语料库、无硬编码句库。
 
 ## 层级算法
 
