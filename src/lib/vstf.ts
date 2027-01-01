@@ -135,8 +135,25 @@ const NEST_STARTERS: ReadonlySet<string> = new Set<string>([
   ...PREPOSITIONS,
 ]);
 
-/** 松弛余量：硬窗口内无语法候选时，允许越过 max 的词数上限（换取更自然的意群）。 */
+/** 松弛余量：硬窗口内无语法候选时，允许越过 max 的词数上限（换取更自然的意群）。
+ *  S19 后仅规则引擎 / v1 契约路径继续使用；v3 结构路径已改为软成本（见下）。 */
 const SLACK_WORDS = 2;
+
+/** S19：max 窗口软成本 —— 候选每超出 max 一词扣除的分数。
+ *  选点目标函数从「硬窗口 + 距离排序」改为 score = rank − λ·max(0, 超出词数)：
+ *  高分从句边界允许比弱边界多付 λ/词 的成本，「7 词完美从句」不再被迫让位给
+ *  「6 词半截介词短语」（S15 审计遗留项）。 */
+const SOFT_MAX_LAMBDA = 0.3;
+
+/** S19：软成本选点的分数下限 —— 低于它的候选不参与选点（宁可让行超出 max，
+ *  也不在弱边界硬切；取代旧 v3 pick 的 to−min 强制兜底）。 */
+const SOFT_MIN_SCORE = 0.12;
+
+/** 从句级成分的依存集合：这些成分的 subtree 允许内部补版式断（S19，见
+ *  buildStructuredCandidates 的成分完整优先判据）。 */
+const CLAUSE_COMPONENT_DEPS: ReadonlySet<string> = new Set([
+  'relcl', 'acl', 'advcl', 'ccomp', 'xcomp', 'csubj', 'csubjpass', 'mark',
+]);
 
 /** v3 默认语义阈值 / 版式目标词数；运行态由 /candidates meta（/config 热更新）覆盖。 */
 const DEFAULT_SERVICE_SENSE_THRESHOLD = 0.45;
@@ -570,6 +587,8 @@ interface StructuredCandidate {
   spanEndIndex: number;
   /** 成分词数（= spanEndIndex - index）。 */
   spanWords: number;
+  /** S19：span 是否来自服务端真 subtree 区间（v3 constituent）。 */
+  consFromServer: boolean;
   /** 落在某个「短的完整成分」内部且强度不高于该成分，选点时抑制。 */
   suppressed: boolean;
   /** S18：断点左邻词是否「不能收尾」。v3 由服务端依存判断（leftBad），
@@ -618,7 +637,11 @@ function indexAtOffset(words: WordToken[], offset: number, start: number, end: n
   return -1;
 }
 
-/** 构造服务专属候选：合法性沿用 v1 口径，但不因「行尾裸功能词」丢弃授权位置，只降强度。 */
+/**
+ * 构造服务专属候选：合法性沿用 v1 口径，但不因「行尾裸功能词」丢弃授权位置，只降强度。
+ * S19：不再接收 max —— 成分完整优先的判据已改为服务端成分区间（consFromServer），
+ * 词数上限不参与候选构造。
+ */
 function buildStructuredCandidates(
   text: string,
   words: WordToken[],
@@ -626,7 +649,6 @@ function buildStructuredCandidates(
   end: number,
   candidates: readonly ServiceCandidate[],
   atoms: readonly ServiceAtom[] | null,
-  max: number,
   v3: boolean
 ): StructuredCandidate[] {
   const out: StructuredCandidate[] = [];
@@ -674,6 +696,10 @@ function buildStructuredCandidates(
     // 会把不属于该成分的位置圈进去，实测会把 `who stayed behind`（score 0.8）错误抑制。
     const cons = Array.isArray(c?.constituent) ? c.constituent : null;
     const span = v3 && cons ? cons : (Array.isArray(c?.span) ? c.span : null);
+    // S19：span 是否来自服务端真 subtree（v3 constituent）——
+    // 「成分完整优先」的判据从「spanWords <= max」换成它：词数上限是版式偏好，
+    // 不该决定哪些成分算完整；完整性是结构事实（服务端授权的成分区间）。
+    const consFromServer = v3 && cons !== null;
     const spanEnd = span ? Math.round(Number(span[1])) : -1;
     let spanEndIndex = end;
     if (Number.isFinite(spanEnd) && spanEnd > offset) {
@@ -697,16 +723,26 @@ function buildStructuredCandidates(
       dep: String(c?.dep || '').toLowerCase(),
       spanEndIndex,
       spanWords: spanEndIndex - idx,
+      consFromServer,
       suppressed: false,
     });
   }
   out.sort((a, b) => a.index - b.index);
-  // 成分完整优先：短成分（spanWords <= max）内部的次级候选不让参与选点。
+  // 成分完整优先：完整成分（服务端真 subtree 区间）内部的次级候选不让参与选点。
+  // S19 两步走：判据从「spanWords <= max」（词数上限是版式偏好）改为结构判据 ——
+  //   · 外层是**短语级/主干成分**（pp / coord / chunk / punct / trunk）→ 整体不可拆，
+  //     内部次级候选一律抑制（动词-宾语、名词-介词短语不劈开）；
+  //   · 外层是**从句级成分**（relcl / acl / advcl / ccomp / xcomp / mark）→ 允许
+  //     内部在合法位置补版式断（长从句内部不补断会产生 10+ 词超长行，实测）。
+  // 高分内部候选（≥ senseThreshold）仍会以语义锚点身份参与选点，不受抑制影响。
+  const isClauseDep = (dep: string): boolean =>
+    CLAUSE_COMPONENT_DEPS.has(dep.split(':')[0]);
   for (let i = 0; i < out.length; i += 1) {
     const c = out[i];
     for (let j = 0; j < i; j += 1) {
       const a = out[j];
-      if (a.rank < 0.5 || a.spanWords > max || c.index >= a.spanEndIndex) continue;
+      if (a.rank < 0.5 || !a.consFromServer || a.root || isClauseDep(a.dep)) continue;
+      if (c.index >= a.spanEndIndex) continue;
       if (c.rank <= a.rank) {
         c.suppressed = true;
         break;
@@ -772,9 +808,9 @@ function planStructuredBreaks(
   candidates: readonly ServiceCandidate[],
   atoms: readonly ServiceAtom[] | null
 ): number[] {
-  const total = end - start;
-  if (total <= max) return [];
-  const sc = buildStructuredCandidates(text, words, start, end, candidates, atoms, max, hasServiceV3(candidates));
+  // S19：`total <= max 直接返回 []` 已删除 —— 短句内部若有清晰从句/主干边界
+  // 也应断行（sense / hard 锚点先行占位），词数窗口只在下方软成本里参与。
+  const sc = buildStructuredCandidates(text, words, start, end, candidates, atoms, hasServiceV3(candidates));
   if (sc.length === 0) return []; // 无授权候选：宁可整句一行，不越权硬切
 
   // 先行词单独成行的放宽集合（S16）：关系从句锚点距句首 1 词也允许（`Ye / who listen ...`）。
@@ -792,26 +828,40 @@ function planStructuredBreaks(
   const pick = (cursor: number, to: number): number => {
     const lo = cursor + min;
     const target = cursor + max;
-    const inRange = (hi: number, allowSuppressed: boolean): number => {
+    const hi = to - min;
+    // S19 软成本选点（v3）：score = rank − λ·max(0, idx − target)，
+    // 在整个 [cursor+min, to−min] 一次搜索。词数不再圈定搜索范围，
+    // 只通过 λ 进入目标函数；三段式硬窗口（target → target+SLACK → to−min）
+    // 与「最后允许被抑制候选」的分阶段兜底随之取消。
+    const scan = (allowSuppressed: boolean, respectFloor: boolean, excludeLeftBad: boolean): number => {
       let best = -1;
-      let bestRank = -1;
+      // 注意必须初始化为 -Infinity：兜底通道允许负分（rank − λ·超出词数可以为很小的负值），
+      // 若用 -1 起步，负分候选会被静默吞掉，实测在 max=3 时产生 11 词长行（S19）。
+      let bestScore = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < sc.length; i += 1) {
         const c = sc[i];
         if (c.index < lo || c.index > hi || c.index <= cursor) continue;
         if (c.suppressed && !allowSuppressed) continue;
-        // v3：连续结构分数完全决定选点；同分数才取最靠左。词数窗口只界定搜索范围。
-        if (c.rank > bestRank || (c.rank === bestRank && c.index < best)) {
+        if (excludeLeftBad && c.leftBad) continue;
+        const score = c.rank - SOFT_MAX_LAMBDA * Math.max(0, c.index - target);
+        if (respectFloor && score < SOFT_MIN_SCORE) continue;
+        if (score > bestScore || (score === bestScore && c.index < best)) {
           best = c.index;
-          bestRank = c.rank;
+          bestScore = score;
         }
       }
       return best;
     };
-    let p = inRange(Math.min(target, to - min), false);
-    if (p < 0) p = inRange(Math.min(target + SLACK_WORDS, to - min), false);
-    if (p < 0) p = inRange(to - min, false);
-    if (p < 0) p = inRange(to - min, true); // 最后才允许被抑制的次级候选
-    return p;
+    // ① 达标候选：分数 ≥ 下限且未被抑制，位置与强度完全由结构分数 + λ 软成本决定。
+    const p1 = scan(false, true, false);
+    if (p1 >= 0) return p1;
+    // ② 兜底推进：无达标候选时放开「被抑制」（被抑制的仍是 spaCy 授权位置 ——
+    //    外层成分 span 偶尔覆盖整段，若兜底也回避它们，段内就只剩远端候选，
+    //    实测产生 12 词长行），但在**非 leftBad** 的授权位置里选最高分者封顶行长；
+    //    leftBad 候选（行尾会劈开成分）不兜底，宁可超长。
+    const p2 = scan(true, false, true);
+    if (p2 >= 0) return p2;
+    return -1; // 剩余只有 leftBad 候选：拒绝选点，本段保持整行（宁可超长不裸尾）
   };
 
   // v3 语义锚点硬保底：结构分数达标的从句/主干边界先占位，再让窗口补版式断点。
@@ -873,14 +923,16 @@ function planSentenceBreaks(
   atoms: readonly ServiceAtom[] | null = null,
   structuredCandidates: readonly ServiceCandidate[] | null = null
 ): number[] {
-  const total = end - start;
-  if (total <= max) return [];
-
-  // v2 契约：句法结构参与决策，走服务专属规划器（词数窗口退化为约束）。
-  // v1 契约与规则引擎继续走下方「两阶段吸附」，行为逐字节不变。
+  // v2/v3 契约：结构锚点在先、词数窗口退为软成本，所以 structured 路径必须
+  // 在 `total <= max` 早退**之前**分派 —— 短句内部有清晰从句/主干边界时同样断行
+  // （S19：原早退把 ≤6 词句子的强结构边界整个吞掉）。
+  // v1 契约与规则引擎继续走下方「两阶段吸附」与短句早退，行为逐字节不变。
   if (structuredCandidates) {
     return planStructuredBreaks(words, text, start, end, min, max, structuredCandidates, atoms);
   }
+
+  const total = end - start;
+  if (total <= max) return [];
 
   // 阶段一的候选来源：
   //   allowed === null  → 规则引擎，由本模块正则枚举语法边界（enumerateGrammarCandidates）；
@@ -1788,6 +1840,7 @@ function normalizeCandidates(raw: unknown): ServiceCandidate[] {
       constituent?: unknown;
       spanWords?: unknown;
       levelRole?: unknown;
+      leftBad?: unknown;
     };
     const offset = Number(item?.offset);
     if (!Number.isFinite(offset) || offset <= 0) continue;
@@ -1827,6 +1880,10 @@ function normalizeCandidates(raw: unknown): ServiceCandidate[] {
       ...(constituent ? { constituent } : {}),
       ...(Number.isFinite(wordsRaw) && wordsRaw >= 0 ? { spanWords: Math.round(wordsRaw) } : {}),
       ...(typeof item?.levelRole === 'string' ? { levelRole: item.levelRole } : {}),
+      // S19 修复：leftBad 必须透传。此前 normalizeCandidates 把 S18 的 leftBad
+      // 丢掉了 —— 线上运行时永远拿不到服务端依存判断，悄悄回落到客户端词表
+      // isBadLineEnd（两端判据分歧，如 it 在服务端是 expl 不可收尾、词表却没有它）。
+      ...(item?.leftBad === true || item?.leftBad === false ? { leftBad: item.leftBad } : {}),
     });
   }
   out.sort((a, b) => a.offset - b.offset);

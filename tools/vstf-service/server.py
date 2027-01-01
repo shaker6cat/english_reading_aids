@@ -237,10 +237,8 @@ HARD_PUNCT = {";", ":", "—", "–"}
 # 仅认 wh- 限定词/代词形态，避免把指示代词 that（DT）误当关系代词。
 RELATIVE_TAGS = {"WDT", "WP", "WP$"}
 
-# 限定动词形态：用于「句读 + 谓词」的主干锚点判定。
-# 不收 VBG/VBN —— 分词短语（`, built with greater magnificence`）是修饰成分，
-# 按主干锚点处理会把修饰语错抬成主句。
-CLAUSE_VERB_TAGS = {"VB", "VBD", "VBP", "VBZ"}
+# 限定谓语的判定已改走 morph（VerbForm=Fin，见 _is_finite / _morph_fin）：
+# 旧 CLAUSE_VERB_TAGS={VB,VBD,VBP,VBZ} 词形白名单区分不了祈使与 to 不定式，S19 移除。
 
 # 原子名词块长度上限（字符）：`Prince of Abyssinia`(19) / `the father of waters`(21) /
 # `the promises of youth`(21) 这类「名词 + of + 名词」是完整名词短语，
@@ -284,8 +282,9 @@ def _candidate_strength(kind: str, hard: bool) -> int:
     return min(MAX_STRENGTH, KIND_STRENGTH.get(kind, 0) + (1 if hard else 0))
 
 
-_RELATIVE_WORDS = {"that", "which", "who", "whom", "whose", "where", "when", "why", "how"}
-_SUBORDINATING_WORDS = {"after", "before", "because", "although", "though", "while", "if", "when", "as", "since", "unless", "until"}
+# （S19：_RELATIVE_WORDS / _SUBORDINATING_WORDS 词表已移除，判定改走
+# spaCy 信号 —— dep=mark 覆盖全部从属连词，tag WDT/WP/WP$/WRB 覆盖全部
+# 关系代词与 wh- 副词，见 _spine_verbs 与 _assign_v3 两处调用点。）
 
 # ── S14：把 spaCy 已有信号吃干吃净 ─────────────────────────────────────────
 # token.morph（VerbForm=Fin/Inf/Part）比 tag 集合更可靠：
@@ -313,16 +312,21 @@ def _is_finite(tok) -> bool:
 
 
 def _is_clause_verb(tok) -> bool:
-    """能承担从句/主句谓语的动词（排除 aux 本身）。"""
+    """能承担从句/主句谓语的动词（排除 aux 本身）。
+
+    S19：tag 白名单（CLAUSE_VERB_TAGS）已被 morph 判据取代 ——
+      - VBD/VBP/VBZ 即 VerbForm=Fin，由 _is_finite 覆盖；
+      - VB 词形无法区分祈使（Fin）与 to 不定式 / 助动词后原形（Inf），
+        按 morph 走：走到这里时 _is_finite 已为 False，即 VB=Inf / VBN / VBG
+        且无限定助动词，都是非限定谓语，不该再按「限定谓语」对待。
+    """
     if tok.pos_ not in {"VERB", "AUX"} or tok.dep_ in FINITE_AUX_DEPS:
         return False
     if _is_finite(tok):
         return True
     # sm 会把过去式主句谓语误标成 VBN（`... slowly lost its focus` 的 lost）：
     # 既然是整句 ROOT，就按主句谓语处理，不能让主干层级丢失。
-    if tok.dep_ == "ROOT" and tok.pos_ == "VERB":
-        return True
-    return tok.tag_ in CLAUSE_VERB_TAGS
+    return tok.dep_ == "ROOT" and tok.pos_ == "VERB"
 
 
 def _clause_head(tok):
@@ -664,11 +668,15 @@ def _spine_verbs(doc) -> set:
         last = verbs[-1]
         is_clause_verb = False
         for ch in last.children:
-            if ch.dep_ in ("nsubj", "nsubjpass", "mark", "advmod") and (
-                ch.tag_ in RELATIVE_TAGS
-                or ch.tag_ == "WRB"
-                or ch.text.lower() in (_RELATIVE_WORDS | _SUBORDINATING_WORDS)
-            ):
+            if ch.dep_ not in ("nsubj", "nsubjpass", "mark", "advmod"):
+                continue
+            # S19：关系词/从属连词判定改走 spaCy 信号，取代 _RELATIVE_WORDS /
+            # _SUBORDINATING_WORDS 词表 —— 词表对上下文不敏感（`as` 既可以是
+            # 介词也可以是从属连词），而信号不会错：
+            #   · dep=mark —— 从属连词领起状语/补语从句（because/although/if/as…）；
+            #   · tag WDT/WP/WP$ —— 关系/疑问代词（which/who/whom/whose/that）；
+            #   · tag WRB —— wh- 副词（where/when/why/how）。
+            if ch.dep_ == "mark" or ch.tag_ in RELATIVE_TAGS or ch.tag_ == "WRB":
                 is_clause_verb = True
                 break
         if not is_clause_verb and not (root is not None and last.i == root.i):
@@ -783,10 +791,13 @@ def _assign_v3(cands: List["Candidate"], doc, text: str, cfg: dict) -> None:
             role = "trunk"
         elif kind == "clause":
             role = "clause"
-        elif tok.tag_ in RELATIVE_TAGS or tok.text.lower() in _RELATIVE_WORDS:
-            # 逗号后关系代词领起的是真实从句，但句读分支会把它记成 dep='punct' /
-            # kind='punct'（例：`..., which the local fishermen had reported`）。
-            # 若按 inherit 处理，这类从句会被当成版式补断、层级不抬升（金标 L2 变 L1）。
+        elif tok.tag_ in RELATIVE_TAGS or tok.tag_ == "WRB":
+            # 逗号后关系代词/关系副词领起的是真实从句，但句读分支会把它记成
+            # dep='punct' / kind='punct'（例：`..., which the local fishermen
+            # had reported`）。若按 inherit 处理，这类从句会被当成版式补断、
+            # 层级不抬升（金标 L2 变 L1）。
+            # S19：判定改走 wh- 形态标签（tag 信号），_RELATIVE_WORDS 词表移除 ——
+            # 词表连 `how the trick works` 里的 how 也算关系词，形态不会错。
             role = "clause"
         else:
             role = "inherit"
@@ -896,6 +907,13 @@ def _noun_atoms(doc, text: str) -> List["Atom"]:
     `Prince of Abyssinia` 切成 `Prince` / `Abyssinia`，同位语头衔照样被劈开。
     因此改为「以 of 的支配名词为中心、取其整棵子树」：
         of(pobj=youth) ← prep ← promises  →  subtree(promises) = the promises of youth
+    S19 实测记录：曾把判据泛化到任意 prep（with/from/in…）+ pobj，双端口对照显示
+    with/from 类 PP 与 of 短语不同 —— `shook spices / from the rocks`、
+    `a communication / with the rest` 这类边界本身是合法意群交界，泛化后全部被
+    原子块吞掉，测试.md over6 4→5、26年真题 over6 12→15、AUC −0.0007，且被迫
+    主谓分家（`every blast / shook spices from the rocks`）。`of` 短语是名词性
+    所属/部分结构（整体不可拆），其他介词引入的是可独立成行的修饰语 —— 这条
+    界线有实证支撑，保留 of-only 不是隐藏硬编码而是被验证过的取舍。
     只保护 ≤ ATOM_MAX_CHARS 的块，且块内不得含硬标点（硬标点优先级更高）。
     """
     spans: List[tuple[int, int]] = []
@@ -1143,9 +1161,10 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
         # 「原子块 + 硬断点」把窗口夹空后就没有任何授权断点，实测出现 10-14 词长行。
         # 放在句读分支之后：句读断点已经占位时不会覆盖它的 hard/root 语义。
         is_spine = tok.idx in spines
-        # 用 tag 白名单（VB/VBD/VBP/VBZ）而不是 _is_finite：带助动词的实义分词
-        # （reviewed）已由助动词锚点覆盖，再在分词处立 plain 候选会破坏窗口选点。
-        is_verb_anchor = tok.pos_ in {"VERB", "AUX"} and tok.tag_ in CLAUSE_VERB_TAGS
+        # S19：tag 白名单换成 morph —— VerbForm=Fin 才是限定谓语；
+        # VB 词形区分不了祈使与不定式（to fill / could examine 的 fill/examine
+        # 都是 VB），morph=Inf 的非限定动词不再立 plain 候选。
+        is_verb_anchor = tok.pos_ in {"VERB", "AUX"} and _morph_fin(tok)
         if (
             (is_spine or is_verb_anchor)
             and tok.idx > 0

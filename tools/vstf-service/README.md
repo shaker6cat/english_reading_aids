@@ -231,6 +231,25 @@ there）；词表里的 `those` 曾误伤 relcl 锚点，已解除。
 遗留：服务端 `of`-only 原子块、`CLAUSE_VERB_TAGS`、`_RELATIVE_WORDS` 仍待依存化
 （需逐一双端口验证）；客户端 `spanWords > max` 抑制与 max 软成本改造应一并做。
 
+## S19：残留信号依存化 + 里程碑记录（2027-01-02）
+
+S18 遗留三项逐一验证的结果：
+
+- **`CLAUSE_VERB_TAGS` 移除**：限定谓语判定全部走 morph（`VerbForm=Fin`，见 `_is_finite`
+  / `_morph_fin`）。tag 白名单区分不了 `VB` 的祈使（Fin）与 to 不定式 / 助动词后原形
+  （Inf）——VB=Inf 不再立候选。金标不回退，AUC 0.8786→0.8876（非限定动词候选曾是
+  判别力噪声），xcomp 边界归位（`was required / to propose whatever / might contribute / to make...`）。
+- **`_RELATIVE_WORDS` / `_SUBORDINATING_WORDS` 移除**：关系词/从属连词判定改走 spaCy
+  信号——`dep=mark` 覆盖全部从属连词（because/although/if/as…），tag WDT/WP/WP$/WRB
+  覆盖全部关系代词与 wh- 副词。探针实证 sm 的 PronType=Rel 形态不可靠（who/which 都
+  不带 Rel），tag+dep 信号完全覆盖词表在语料上的作用：三份语料零行为变化。
+- **`of`-only 原子块保留（泛化被实证否决）**：曾把 `_noun_atoms` 泛化到任意 prep+pobj，
+  双端口对照显示 with/from 类 PP 与 of 短语不同——`shook spices / from the rocks`、
+  `a communication / with the rest` 的边界本身是合法意群交界，泛化后全被原子块吞掉
+  （测试.md over6 4→5、26年真题 over6 12→15、AUC −0.0007，且被迫主谓分家）。
+  of 短语是名词性所属/部分结构（整体不可拆），其他介词引入可独立成行的修饰语。
+  依据写入 `_noun_atoms` docstring——这条界线是验证过的取舍，不是隐藏硬编码。
+
 ## 已知限制
 
 1. 无缓存：同一文本重复请求会重复分析（插件侧有 512 条规划缓存兜底）
