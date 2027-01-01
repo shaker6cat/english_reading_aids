@@ -182,6 +182,8 @@ class Candidate(BaseModel):
     constituent: List[int] = Field(default_factory=list)  # 真 subtree 区间 [start, end)
     spanWords: int = 0    # 真成分词数（非空格 token 数）
     levelRole: str = "inherit"  # clause / trunk / inherit：只有前两者可改变缩进层级
+    # ── v3 结构契约（S18）──
+    leftBad: bool = False  # 断点左邻词是否「不能收尾」（依存判断：det/mark/aux/cc/prt/带补语 prep/关系代词）
 
     def with_structure(self, span: List[int], kind: str, strength: int) -> "Candidate":
         self.span = span
@@ -810,6 +812,57 @@ def _after_cut_punct(text: str, start: int) -> bool:
     return _cut_punct_before(text, start) is not None
 
 
+# ── S18：行尾合法性（leftBad）的依存化判据 ─────────────────────────────────
+# 这些依存角色的 token 只出现在成分**起首**（限定词领起 NP、mark 领起从句、
+# aux 领起 VP、cc 领起并列项），留在行尾即意味着成分被劈开。
+# 注意 **不含 prt**：小品词跟在动词后面（`went down` / `going up` / `lived in`），
+# 动词+附着词收尾是 S17 明确要的黏合，判行尾非法会拆开短语动词。
+# 取代客户端 NO_LINE_END_WORDS 词表（按词形做上下文无关判断，`but` 在
+# `, but it falls` 里明明该领起新行、`in` 在 `lived in` 里明明该收尾）。
+_LINE_LEAD_DEPS = {"det", "poss", "mark", "aux", "auxpass", "cc", "preconj", "case", "expl"}
+
+
+def _left_word_token(doc, offset: int):
+    """offset 左侧最近的真实词 token（跳过标点与空白）。"""
+    prev = None
+    for t in doc:
+        if t.idx >= offset:
+            break
+        if not t.is_space and not t.is_punct:
+            prev = t
+    return prev
+
+
+def _left_bad(tok) -> bool:
+    """tok 留在上一行行尾是否非法（= 它必须领起自己的成分）。
+
+    依存判据：
+      · _LINE_LEAD_DEPS —— 只出现在成分起首的功能角色；
+      · 带补语的介词 —— prep 与它的宾语不可拆；**悬空介词可以收尾**（`lived in`，
+        S17：它属于前面的谓词，黏合后收尾恰恰是正确切法）；
+      · 关系代词 —— 领起 relcl 的主语/宾语（who/which/that），不可与从句谓语分行；
+      · ROOT 位上的系动词（`... is / happy`）。
+    """
+    if tok is None:
+        return False
+    if tok.dep_ in _LINE_LEAD_DEPS:
+        return True
+    if tok.dep_ in {"prep", "agent"} and _prep_has_complement(tok):
+        return True
+    # 关系代词必须领起它的从句（they/that/who/which 作 relcl 主语或宾语）。
+    # 只限代词性主语：完整 NP 主语（`the wealthy and the poor listen`）
+    # 在连词处断行是正常意群边界，不能因 head 是 relcl 就禁止收尾。
+    if (
+        tok.head.dep_ == "relcl"
+        and tok.dep_ in {"nsubj", "nsubjpass", "dobj", "iobj", "dative", "attr"}
+        and tok.pos_ not in {"NOUN", "ADJ", "PROPN", "VERB", "AUX", "NUM"}
+    ):
+        return True
+    if tok.dep_ == "ROOT" and tok.pos_ == "AUX":
+        return True
+    return False
+
+
 def _prep_has_complement(tok) -> bool:
     """介词是否（依存或表层）支配补语 —— 决定它是不是成分起首。
 
@@ -1303,6 +1356,9 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
     _assign_structure(out, len(text))
     # v3：真 subtree / 连续 score / levelRole 基于最终候选序列计算。
     _assign_v3(out, doc, text, cfg)
+    # S18：每个候选的行尾合法性由依存判断（leftBad），客户端不再用词表猜。
+    for c in out:
+        c.leftBad = _left_bad(_left_word_token(doc, c.offset))
     sentences = [[s.start_char, s.end_char] for s in doc.sents]
     meta = {
         "contract": cfg.get("contract", "v3"),

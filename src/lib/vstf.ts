@@ -388,6 +388,8 @@ export interface ServiceCandidate {
   spanWords?: number;
   /** v3：clause / trunk / inherit —— 只有前两者可改变缩进层级，inherit 继承上一行。 */
   levelRole?: string;
+  /** v3（S18）：断点左邻词是否「不能收尾」（服务端依存判断：det/mark/aux/cc/prt/带补语 prep/关系代词）。 */
+  leftBad?: boolean;
 }
 
 /**
@@ -570,6 +572,9 @@ interface StructuredCandidate {
   spanWords: number;
   /** 落在某个「短的完整成分」内部且强度不高于该成分，选点时抑制。 */
   suppressed: boolean;
+  /** S18：断点左邻词是否「不能收尾」。v3 由服务端依存判断（leftBad），
+   *  非 v3 / 旧服务端回落为词表 isBadLineEnd（规则引擎语义保留）。 */
+  leftBad: boolean;
 }
 
 /**
@@ -639,15 +644,27 @@ function buildStructuredCandidates(
       continue;
     }
     if (!hard && isInsideAtom(atoms, words[idx].from)) continue;
-    if (normalizeWord(words[idx].text) === 'of' && idx - start < OF_MIN_LEFT) continue;
-    if (isInsideFixedPhrase(words, start, idx, end)) continue;
+    // S18：客户端不再对服务端候选行使「词面否决权」。旧的两条规则：
+    //   · OF_MIN_LEFT —— `of` 左侧不足 5 词就删候选（词数猜语法，S15 实测参与制造 7-8 词长行）
+    //   · 客户端 FIXED_PHRASES —— 与服务端 atoms 重复，且含服务端故意排除的 rather than，
+    //     会覆盖服务端的比较从句判断
+    // 服务端已是唯一的语法决策方：候选是否成立由 /candidates 的授权决定。
+    // （规则引擎路径 enumerateGrammarCandidates / planSentenceBreaks 的同名规则不动。）
 
     let strength = Math.max(0, Math.min(4, Math.round(Number(c?.strength) || 0)));
     const scoreRaw = typeof c?.score === 'number' ? c.score : NaN;
     let rank = v3 && Number.isFinite(scoreRaw)
       ? Math.max(0, Math.min(1, scoreRaw))
       : strength / 4;
-    if (!hard && rank > 0 && !isAfterPunct(text, words[idx].from) && isBadLineEnd(words[idx - 1].text)) {
+    // S18：行尾合法性不再按词形猜。v3 契约读服务端依存判断（leftBad 字段：
+    // det/poss/mark/aux/cc/prt 领起成分、带补语 prep 与宾语不可拆、悬空 prep
+    // **可以**收尾——`lived in` 黏合收尾正是正确切法、关系代词领起 relcl）。
+    // 字段缺失（旧服务端）或非 v3 回落为词表判断，保持旧行为。
+    const leftBad =
+      c?.leftBad === true || c?.leftBad === false
+        ? c.leftBad
+        : !isAfterPunct(text, words[idx].from) && isBadLineEnd(words[idx - 1].text);
+    if (!hard && rank > 0 && leftBad) {
       strength = 0;
       rank = Math.min(rank, 0.1); // 劣后而非丢弃：位置仍由 spaCy 授权，避免候选归零后越权硬切
     }
@@ -674,6 +691,7 @@ function buildStructuredCandidates(
       rank,
       level,
       hard,
+      leftBad,
       root: c.root === true,
       marker: c.root === true ? 'trunk' : depToMarker(c?.dep),
       dep: String(c?.dep || '').toLowerCase(),
@@ -813,13 +831,18 @@ function planStructuredBreaks(
   // （0.430）在 finalizeBreaks 的「近邻硬断点优先」里挤掉，断点落在关系代词
   // that 之后形成裸功能词行尾；此处让高分语义锚点胜出，版式不再被低分主干误判带偏。
   const rankByIndex = new Map<number, number>();
-  for (const c of sc) rankByIndex.set(c.index, c.rank);
+  const leftBadByIndex = new Map<number, boolean>();
+  for (const c of sc) {
+    rankByIndex.set(c.index, c.rank);
+    leftBadByIndex.set(c.index, c.leftBad);
+  }
   const hardIdxEffective = hardIdx.map((h) => {
     const near = senseIdx.find((s) => s !== h && Math.abs(s - h) < min);
     if (near === undefined) return h;
     // 只在该 hard 会留下裸功能词行尾、且邻近语义锚点分数明显更高时，把断点吸附过去。
     // 不删断点（保持召回），只改位置；避免把主干锚点整个挤掉造成阶梯/召回回归。
-    if (!isBadLineEnd(words[h - 1]?.text ?? '')) return h;
+    // S18：裸功能词行尾判断改读服务端依存字段 leftBad（词表仅非 v3 兜底）。
+    if (!leftBadByIndex.get(h)) return h;
     return (rankByIndex.get(h) ?? 0) + 0.05 < (rankByIndex.get(near) ?? 0) ? near : h;
   });
   const anchors = Array.from(new Set([...hardIdxEffective, ...senseIdx])).sort((a, b) => a - b);

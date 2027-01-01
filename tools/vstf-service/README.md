@@ -211,6 +211,26 @@ pobj 被挂到后面的 before 上，during 反而看起来无补语）——只
 介词才是真正的悬空介词。**验证**：26年真题.md 410 行中只有目标句一处变化
 （`...lived` / `in and...` → `...lived in` 单行黏合），金标 60/61、AUC、测试.md、视觉语料逐项与 S16 完全一致。
 
+## S18：行尾合法性 leftBad（2027-01-01 深夜）
+
+原则贯彻：客户端不再用 `NO_LINE_END_WORDS` 词表（约 60 词，按词形上下文无关判断）猜
+「这个词能不能收尾」——v3 候选新增 `leftBad` 字段，由服务端依存判断：
+
+- `_LINE_LEAD_DEPS = {det, poss, mark, aux, auxpass, cc, preconj, case, expl}`：只出现在
+  成分**起首**的功能角色，留在行尾即成分被劈开；
+- **带补语的 prep** 行尾非法（prep 与宾语被拆）；**悬空 prep 可以收尾**（`lived in`，
+  S17 黏合）；**prt 不含**（`went down` / `going up` 收尾正是短语动词黏合）；
+- 关系代词（限代词性主语/宾语）领起 relcl，不可与从句谓语分行；
+- ROOT 位系动词（`... is / happy`）。
+
+客户端 v3 读该字段；字段缺失 / 非 v3 回落词表（规则引擎语义保留）。
+同时删除了客户端对服务端候选的两处词面否决（`OF_MIN_LEFT`、客户端 FIXED_PHRASES）——
+双 bundle 逐行对照证明它们在真实文本上零作用（服务端 atoms 已覆盖）。
+实证收益：dep=expl 让 `A woman says there / have been...` 的悬挂行尾被发现（词表没有
+there）；词表里的 `those` 曾误伤 relcl 锚点，已解除。
+遗留：服务端 `of`-only 原子块、`CLAUSE_VERB_TAGS`、`_RELATIVE_WORDS` 仍待依存化
+（需逐一双端口验证）；客户端 `spanWords > max` 抑制与 max 软成本改造应一并做。
+
 ## 已知限制
 
 1. 无缓存：同一文本重复请求会重复分析（插件侧有 512 条规划缓存兜底）
