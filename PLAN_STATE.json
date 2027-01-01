@@ -1,16 +1,13 @@
 {
   "project": "english_reading",
-  "updated_at": "2027-01-01T22:30:00+08:00",
-  "current_stage": "S16",
+  "updated_at": "2027-01-01T23:35:00+08:00",
+  "current_stage": "S17",
   "stage_status": "closed",
-  "stage_goal": "S16 主句骨架与从句嵌套归位：修 ROOT 非谓词时的主句谓语识别、从句层级逐层计数、spine 兜底守卫、介词+关系代词从句锚点，以及「先行词单列」的 1 词行放宽。",
+  "stage_goal": "S17 悬空附着词黏合：断点候选必须是成分起首 —— 无补语的悬空介词（lived in / compiled from）不立候选、动词+悬空介词与动词+prt 并入 atoms，用依存+表层双判据避免 sm 挂错噪声误伤。",
   "allowed_files": [
     "tools/vstf-service/server.py",
     "tools/vstf-service/README.md",
-    "src/lib/vstf.ts",
-    "test/cases/f3-service-v3-test.mjs",
-    "test/cases/vstf.bundle.mjs",
-    "output/S16-GRAMMAR-SKELETON-20270101.md",
+    "output/S17-STRANDED-PREP-20270101.md",
     "PLAN_STATE.json"
   ],
   "forbidden_changes": [
@@ -26,13 +23,13 @@
   "gate": {
     "fast": {
       "status": "pass",
-      "last_run": "2027-01-01T22:19:52+08:00",
-      "detail": "tsc --noEmit 通过；试构建 378992 字节；产物合法性通过"
+      "last_run": "2027-01-01T23:29:17+08:00",
+      "detail": "tsc --noEmit 通过；试构建 378992 字节（客户端零改动，与 S16 部署一致）"
     },
     "full": {
       "status": "pass",
-      "last_run": "2027-01-01T22:21:37+08:00",
-      "detail": "27 用例 / 1070 断言 / 0 FAIL / 37.2s；金标 60/61、层级 13/13、AUC 0.8786、污染 0、布局抬升 0"
+      "last_run": "2027-01-01T23:29:24+08:00",
+      "detail": "27 用例 / 1070 断言 / 0 FAIL / 37.4s；金标 60/61、层级 13/13、AUC 0.8786 与 S16 完全持平"
     },
     "deploy": {
       "status": "pass",
@@ -41,8 +38,8 @@
     },
     "cdp": {
       "status": "pass",
-      "last_run": "2027-01-01T22:26:00+08:00",
-      "detail": "整窗重载后 测试.md 214 行，DOM 与离线复算 214/214 一致，padding=level×16 全部正确，层级 L0 80/L1 87/L2 34/L3 13，裸尾 5→3；视觉语料 122 行正文逐行对齐、DOM layout 抬升 0"
+      "last_run": "2027-01-01T23:25:00+08:00",
+      "detail": "26年真题.md 全文 410 行双端口逐行 LCS 对照：相对 S16 仅目标句一处变化（...lived / in and... → these animals lived in 黏合）；测试.md 与视觉语料逐项与 S16 完全一致，无需重载验证"
     }
   },
   "test_assets": {
@@ -65,7 +62,7 @@
     "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
   "blocked": [],
-  "next_action": "S16 已结项。下一轮可选：①「动词后置宾语未出现时不在动词后断行」的独立惩罚（消掉 `and pursue` 行尾谓语）；② 消掉余下 3 处裸尾与 4 处 7–8 词长行（兜底硬窗口问题，参见 S16 报告 §5 与 S15 审计）；③ 模型侧 md/trf A/B。",
+  "next_action": "S17 已结项。方法论：改候选生成处（而非客户端选点处）+ 双端口逐行对照验证。后续可选：① 客户端 BARE_TAIL 词表法的上下文无关局限（lived in 被误判裸尾）；② S15 审计的兜底窗口软成本；③ md/trf 模型 A/B。",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
     "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
@@ -89,7 +86,8 @@
     "2026-12-31 23:5x：S12 关键实证——/config 的 senseThreshold / layoutTargetWords 是死配置（overrides 扫描 scoreDiff=0/24、lineDiff=0/18，只有 score 权重生效）；PUT /config 必须带 {\"patch\":{...}} 包装；provider.sync 曾因缓存命中挡住热更新，修复为 sync 先消费 /health 参数 + 缓存键含参数指纹。裸尾根因：clause 锚点 off=391（score 0.850）被紧邻 1 词的 trunk 硬锚点 off=396（0.430）在 finalizeBreaks 近邻合并里挤掉；第一版删除 hard 造成召回 59/61 回归，改为「仅裸尾且邻近更高分时吸附位置、不删断点」后门禁全绿。参数 A/B/C 实证 17/16/20 断点。真机裸尾 3→2（版式裸尾消除）。⑤ 探活竞态判定为设计权衡不改源码。",
     "2027-01-01：用户裁决取消 240 条金标语料库；本轮只改 server.py _spine_verbs 与 vstf.ts isSense 两处，修复 G2/G4/G6 三类主干盲区并结项。",
     "2027-01-01 S14：零语料/零依赖/零客户端改动，只改 tools/vstf-service/server.py（+375 行附近）与 README。接入 morph VerbForm=Fin 判定限定谓语、aux/auxpass 助动词从句锚点、sent.root 主句起点、noun_chunks 长主语谓语锚点与 NP 原子块、CCONJ+conj 并列分句强制 clause、than 比较从句锚点并抑制句内 acl、ents 与 38 个固定短语并入 atoms。评估：金标召回 60/61、层级 13/13 持平；AUC 0.8626→0.8758；金标 sense 57→66 / layout 53→46；真机语料 121→123 行、mean 4.18→4.11、裸尾 0、污染 0；CDP 真机 123/123 逐行一致、sense 66/layout 49/layoutRaised 0；门禁 27 用例 1070 断言全绿。修正两处潜在漂移：_spine_verbs 改与 sent_start 比较（同一段落第二句起不再失效）；close_comp 规则（谓语后 1 词内紧跟 that 从句时不在谓语立硬锚点，避免吞掉金标边界 60→58 的回归）。",
-    "2027-01-01 S16：测试.md 首句暴露「主句骨架/从句层级」不符语法。服务端：新增 _find_main_predicate（ROOT 非谓词时找回主句谓语 attend 并升 trunk）、重写 _indent_level（从句边逐层计数、mark 不计层、走到主句谓语截断）、_spine_verbs 兜底加「ROOT 已是限定谓语则跳过」守卫、新增 _prep_rel_clause（in whose / of which 从句锚点）。客户端：StructuredCandidate.dep + allowsShortLeft（仅 relcl/acl 允许左侧 1 词先行词单列）+ finalizeBreaks tightIdx。回退两项：NP+PP 原子块（金标 54/61）、np 权重（抢不定式边界）。结果：金标 60/61、层级 13/13、AUC 0.8786、测试.md 裸尾 5→3、行数 214、CDP 214/214、门禁 27/1070 PASS；v3 测试「0 碎片行」增加先行词单列例外。报告 output/S16-GRAMMAR-SKELETON-20270101.md。"
+    "2027-01-01 S16：测试.md 首句暴露「主句骨架/从句层级」不符语法。服务端：新增 _find_main_predicate（ROOT 非谓词时找回主句谓语 attend 并升 trunk）、重写 _indent_level（从句边逐层计数、mark 不计层、走到主句谓语截断）、_spine_verbs 兜底加「ROOT 已是限定谓语则跳过」守卫、新增 _prep_rel_clause（in whose / of which 从句锚点）。客户端：StructuredCandidate.dep + allowsShortLeft（仅 relcl/acl 允许左侧 1 词先行词单列）+ finalizeBreaks tightIdx。回退两项：NP+PP 原子块（金标 54/61）、np 权重（抢不定式边界）。结果：金标 60/61、层级 13/13、AUC 0.8786、测试.md 裸尾 5→3、行数 214、CDP 214/214、门禁 27/1070 PASS；v3 测试「0 碎片行」增加先行词单列例外。报告 output/S16-GRAMMAR-SKELETON-20270101.md。",
+    "2027-01-01 S17：26年真题.md 样本句 the environment these animals lived in 被拆成 ...lived / in and...。根因：兜底锚点二对每个 head=VERB/AUX 的 prep 一律立 pp 候选，不检查补语；悬空介词（无 pobj 且表层无紧跟 NP，如 lived in / compiled from / drift along）是前面谓词的收尾成分，不是成分起首。实现：_prep_has_complement（依存 pobj/agent/pcomp + 表层紧跟 NP/介词组双判据，防 sm 把 NP 挂错位置误伤金标 B2 的 during——只按依存判据金标 60→59）+ 悬空介词不立候选 + 动词+悬空附着词（含 prt）并入 atoms（≤24 字符）。验证：双端口（8766 跑 S16 旧代码）逐行 LCS 对照，26年真题.md 410 行仅目标句一处变化；金标 60/61、13/13、AUC 0.8786、测试.md 214 行、视觉 122 行全部与 S16 一致；门禁 fast+full 27/1070 PASS。副作用：BARE_TAIL 检查器把 lived in 行尾误报为裸尾（词表法上下文无关的已知局限）。报告 output/S17-STRANDED-PREP-20270101.md。"
   ],
   "stage_progress": {
     "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
@@ -108,7 +106,8 @@
     "S12": "done（剩余优化闭环：/config 的 senseThreshold / layoutTargetWords 下发到客户端规划器并加参数指纹缓存失效，A/B/C 实证 17/16/20 断点；锚点冲突消解消除真机版式裸尾 3→2；关系词并入 NO_LINE_END_WORDS；清理 data.json 的 chunk.gap / chunk.engine 死字段。门禁 27 用例 1070 断言全绿，线上 main.js 378670 字节，真机 DOM↔复算 120/120、layout 抬升 0/60；报告 output/S12-SERVICE-POLISH-20261231.md。剩余 ① 金标扩容 ② 模型 A/B 需人工/外部资源，⑤ 探活竞态登记为设计权衡）",
     "S13": "done（解析层 G2/G4/G6 主干盲区用轻量规则补全：_spine_verbs 增加 ROOT 主句起点锚点 + trunk 无条件 sense；门禁 27 用例/1070 断言全绿；金标召回 60/61、层级 13/13、layout 抬升 0 不回退；CDP 121/121 且主句层级回落修复；线上 main.js 378683 字节。用户裁决取消金标语料库建设，结项）",
     "S14": "done（spaCy 既有信号全量接入：morph/VerbForm、noun_chunks、ents、cc-conj 并列分句、than 比较从句、固定短语；只改服务端 server.py 与 README，客户端与 v3 契约零改动。金标 60/61 与层级 13/13 持平，AUC 0.8758（+0.0132），sense 57→66 / layout 53→46，真机 123/123 一致、污染 0，门禁 27 用例 1070 断言全绿；报告 output/S14-SPACY-SIGNALS-20270101.md）",
-    "S16": "done（主句骨架 + 从句层级归位；报告 output/S16-GRAMMAR-SKELETON-20270101.md）"
+    "S16": "done（主句骨架 + 从句层级归位；报告 output/S16-GRAMMAR-SKELETON-20270101.md）",
+    "S17": "done（悬空介词/prt 与谓词黏合；报告 output/S17-STRANDED-PREP-20270101.md）"
   },
   "defect_index": {
     "D3": {

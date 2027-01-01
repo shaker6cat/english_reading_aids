@@ -810,6 +810,31 @@ def _after_cut_punct(text: str, start: int) -> bool:
     return _cut_punct_before(text, start) is not None
 
 
+def _prep_has_complement(tok) -> bool:
+    """介词是否（依存或表层）支配补语 —— 决定它是不是成分起首。
+
+    依存判据：有 pobj/agent/pcomp 子节点；
+    表层判据：紧跟 DET/ADJ/NOUN/PROPN/PRON/NUM，或紧跟一个带补语的介词
+    （`out of` / `up to` / `along with` 这类介词组）。
+    表层判据是必须的：sm 偶尔把 NP 挂错位置（金标 B2 的 `during`：pobj 被挂到
+    后面的 before 上，during 反而变成无补语的 prep）—— 这类句子介词后面
+    明明跟着自己的 NP，按依存判据会被误当成悬空介词。
+    只有后面跟着连词/标点/从句引导词（`lived in and ...` / `looking at?`）
+    的介词才是真正的悬空介词 —— 它是前面谓词的收尾成分。
+    """
+    if any(ch.dep_ in {"pobj", "agent", "pcomp"} for ch in tok.children):
+        return True
+    doc = tok.doc
+    nxt = doc[tok.i + 1] if tok.i + 1 < len(doc) else None
+    if nxt is None or nxt.is_space or nxt.is_punct:
+        return False
+    if nxt.pos_ in {"DET", "ADJ", "NOUN", "PROPN", "PRON", "NUM"}:
+        return True
+    if nxt.pos_ == "ADP":
+        return any(ch.dep_ in {"pobj", "agent", "pcomp"} for ch in nxt.children)
+    return False
+
+
 def _noun_atoms(doc, text: str) -> List["Atom"]:
     """抽出「禁止内部断行」的原子名词块（字符区间）。
 
@@ -873,6 +898,44 @@ def _noun_atoms(doc, text: str) -> List["Atom"]:
         n = sum(1 for t in chunk if not t.is_space)
         start, end = chunk.start_char, chunk.end_char
         if n < 2 or n > 5 or end - start > 40:
+            continue
+        if any(ch in HARD_PUNCT for ch in text[start:end]):
+            continue
+        spans.append((start, end))
+
+    # S17：动词 + 悬空附着词（stranded adposition）是「谓词完成体」，不可拆：
+    #   · 悬空介词 —— prep/agent 挂在谓词上且**没有补语**（无 pobj/agent/pcomp 子节点）：
+    #     省略引导词的关系从句尾巴 `the environment these animals lived in`、
+    #     简化定语从句 `the data compiled from ...`。这个介词是前面小句的收尾成分，
+    #     永远不是任何成分的起首 —— 在它前面断行会把谓语和补足语劈开。
+    #   · 动词小品词 prt —— 短语动词 `went up / put down / go on` 的粒子；
+    #     与动词构成一个词汇单位（LV 依存），同样不可拆。
+    # 两者都并入原子块：服务端候选与客户端版式兜底（只从授权候选里选）就都碰不到它们的内部。
+    # 安全阀：跨度 ≤ 24 字符、块内无硬标点、至少 2 个 token（避免把 `is` + 远处的误挂词黏住）。
+    for tok in doc:
+        if tok.is_space or tok.is_punct:
+            continue
+        is_prt = tok.dep_ == "prt"
+        is_stranded = (
+            tok.dep_ in {"prep", "agent"}
+            and tok.head.pos_ in {"VERB", "AUX"}
+            and not _prep_has_complement(tok)
+        )
+        if not (is_prt or is_stranded):
+            continue
+        head = tok.head
+        if head == tok or head.is_space or head.is_punct:
+            continue
+        start = head.idx
+        end = tok.idx + len(tok.text)
+        while start < end and text[start] in " \t\r\n":
+            start += 1
+        while end > start and text[end - 1] in " \t\r\n":
+            end -= 1
+        if end <= start or end - start > 24:
+            continue
+        span_doc = doc.char_span(start, end)
+        if span_doc is None or sum(1 for t in span_doc if not t.is_space and not t.is_punct) < 2:
             continue
         if any(ch in HARD_PUNCT for ch in text[start:end]):
             continue
@@ -1073,9 +1136,13 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
         # 该 PP 的子树最小 token 会被 advmod 量词拉到短语最前（above 的子树起点是 about），
         # 于是 `above` 这个真正的短语边界反而没有候选；只放行 head 是谓词的 PP，
         # 避免把 `the surface / of the lake` 这类名词内部 PP 也开成断点。
+        # S17：介词必须**支配补语**（pobj/agent/pcomp）才是成分起首 —— PP 的第一个词是介词
+        # 本身，断在这里是「新成分起一行」。没有补语的悬空介词（`lived in` / `go out`）
+        # 是前面谓词的收尾成分，在它前面断行会把谓语和补足语劈开，不予立项。
         if (
             tok.dep_ == "prep"
             and tok.head.pos_ in {"VERB", "AUX"}
+            and _prep_has_complement(tok)
             and tok.idx > 0
             and tok.idx != _block_start(tok)
             and tok.idx not in seen_offsets
@@ -1108,6 +1175,11 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
             and start < len(text)
             and start not in seen_offsets
             and not _inside_atom(atoms, start)
+            # S17：无补语的悬空介词不是成分起首（子树只有它自己），不立项。
+            and not (
+                tok.dep_ in {"prep", "agent"}
+                and not _prep_has_complement(tok)
+            )
         ):
             rel_head = _prep_rel_clause(tok)
             if rel_head is not None:
