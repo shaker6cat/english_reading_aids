@@ -294,10 +294,45 @@ def _spine_verbs(doc) -> set:
     返回的是 offset 集合，供主循环按 tok.idx 命中。
     """
     finite = {"VBD", "VBP", "VBZ"}
+    clause_verb_tags = {"VB", "VBD", "VBP", "VBZ"}
     out = set()
     for sent in doc.sents:
         toks = list(sent)
         verbs = [t for t in toks if t.tag_ in finite and not t.is_space]
+
+        # (1) ROOT 主干锚点：模型判对的 ROOT 不能只在「前面有句读」时才当主干（G4/G6 盲区）。
+        #     锚点取「主句（含并列分句）的起点」，不是谓语本身 —— 否则 `yet it imposes`
+        #     会断在 it 与谓语之间、`second, supply ...` 会把 `second,` 留在行尾（G8 副作用）。
+        #     · 跳过前置从句（advcl/ccomp/xcomp/csubj/acl/relcl/conj/parataxis/appos）；
+        #     · 并列分句的連词（yet/but/and）与前置状语（second/In 1990）属于主句起点，取最左；
+        #     · 起点为 0（主语或前导成分在句首）时，取谓语前最后一个句读之后的词（G2 的 decided）。
+        root = sent.root
+        if root is not None and root.tag_ in clause_verb_tags:
+            skip_deps = {
+                "advcl", "ccomp", "xcomp", "csubj", "acl", "relcl", "conj", "parataxis", "appos",
+            }
+            starts = [root.idx]
+            for ch in root.children:
+                if ch.idx >= root.idx or ch.is_punct:
+                    continue
+                if ch.dep_.split(":")[0] in skip_deps:
+                    continue
+                starts.append(_block_start(ch))
+            clause_start = min(starts)
+            if clause_start == 0:
+                prev_punct = None
+                for t in toks:
+                    if t.idx >= root.idx:
+                        break
+                    if t.is_punct:
+                        prev_punct = t
+                if prev_punct is not None:
+                    after = [t for t in toks if t.idx > prev_punct.idx]
+                    if after:
+                        clause_start = after[0].idx
+            if clause_start > 0:
+                out.add(clause_start)
+
         if not verbs:
             continue
         if sum(1 for t in toks if t.dep_ in ("relcl", "acl", "advcl", "mark")) < 2:

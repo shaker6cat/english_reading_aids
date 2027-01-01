@@ -1,15 +1,14 @@
 {
   "project": "english_reading",
-  "updated_at": "2026-12-31T23:56:51+08:00",
-  "current_stage": "S12",
+  "updated_at": "2027-01-01T21:05:00+08:00",
+  "current_stage": "S13",
   "stage_status": "closed",
-  "stage_goal": "S12 剩余优化：把 /config 的 senseThreshold / layoutTargetWords 真正下达到客户端规划器（含缓存失效），用锚点冲突消解修掉真机版式裸尾，清理 chunk.engine / gap 死字段并统一状态栏口径，评估金标扩容与模型升级路径，保持门禁与 CDP 真机回归闭环。",
+  "stage_goal": "S13 解析层主干盲区收口：G2 插入语/同位语、G4 并列长句、G6 名词性从句三类主干识别盲区用轻量规则补全（不扩金标），全局门禁与 CDP 真机回归后结项进入日常使用。",
   "allowed_files": [
     "tools/vstf-service/server.py",
-    "tools/vstf-service/README.md",
     "src/lib/vstf.ts",
-    "output/S12-SERVICE-POLISH-20261231.md",
-    ".obsidian/plugins/english-reading/data.json",
+    "output/S13-SERVICE-SPINE-FIX-20270101.md",
+    "output/S13-GOLD-CORPUS-SURVEY-20270101.md",
     "PLAN_STATE.json"
   ],
   "forbidden_changes": [
@@ -25,23 +24,23 @@
   "gate": {
     "fast": {
       "status": "pass",
-      "last_run": "2026-12-31T23:52:16+08:00",
-      "detail": "tsc --noEmit exit 0；试构建 378581 字节；日志 temp/gate/fast-20261231-235216.log"
+      "last_run": "2027-01-01T20:56:01+08:00",
+      "detail": "tsc --noEmit exit 0；试构建 378683 字节；日志 temp/gate/fast-20270101-205601.log"
     },
     "full": {
       "status": "pass",
-      "last_run": "2026-12-31T23:52:18+08:00",
-      "detail": "27 用例 / 1070 断言 / 0 FAIL / 36.5s；日志 temp/gate/full-20261231-235218.log"
+      "last_run": "2027-01-01T20:56:02+08:00",
+      "detail": "27 用例 / 1070 断言 / 0 FAIL / 36.5s；金标召回 60/61、层级 13/13、layoutRaised 0；日志 temp/gate/full-20270101-205602.log"
     },
     "deploy": {
       "status": "pass",
-      "last_run": "2026-12-31T23:53:27+08:00",
-      "detail": "线上 main.js 378670 字节；日志 temp/gate/deploy-20261231-235327.log"
+      "last_run": "2027-01-01T20:56:44+08:00",
+      "detail": "线上 main.js 378683 字节；回滚备份 temp/backup_deploy_20270101-205644/；日志 temp/gate/deploy-20270101-205644.log"
     },
     "cdp": {
       "status": "pass",
-      "last_run": "2026-12-31T23:55:40+08:00",
-      "detail": "S12 真机：整窗重载 engine=service，settingsChunk 仅 min/max；同语料 122 行 padding 严格 level×16，DOM 与离线复算 120/120，sense 52 / layout 60 且 layout 抬升 0，裸尾 3→2（版式裸尾消除）；报告 output/S12-SERVICE-POLISH-20261231.md"
+      "last_run": "2027-01-01T21:00:00+08:00",
+      "detail": "整窗重载后 123 行，DOM 与离线复算 121/121 一致，sense 57 / layout 56、layout 抬升 0；相对 S12 6 行改 7 行（主句谓语回落 L0）；报告 output/S13-SERVICE-SPINE-FIX-20270101.md"
     }
   },
   "test_assets": {
@@ -64,7 +63,7 @@
     "temp_cleanup": "done（会话 temp 6.3M→1.7M，仓库 temp 14M→16K）"
   },
   "blocked": [],
-  "next_action": "S12 已闭环（/config 参数接通 + 裸尾修复 + 死字段清理 + 真机验收，报告 output/S12-SERVICE-POLISH-20261231.md）。剩余待用户裁决：① 扩人工金标到几百条后再评估轻量打分器（61 条 LR AUC 仅 0.650，路径见报告 §四）；② en_core_web_md/trf A/B 或自定义从句组件替代 _spine_verbs（当前仅装 sm）；③ 重载后 9s 探活竞态属「默认规则态 + 异步升级」设计权衡，零短暂显示需 onload await detect（阻塞启动 ≤1.2s）；④ 状态栏/设置页只读展示生效参数 senseThreshold / layoutTargetWords。",
+  "next_action": "算法调优已结项，进入日常使用阶段（用户裁决：取消 240 条金标语料库建设，不写审核脚本）。后续仅在真实阅读中遇到解析缺陷时按需修；可选杠杆见 output/S13-SERVICE-SPINE-FIX-20270101.md §五（决策层节奏优化、md/trf A/B、/config 自适应）。",
   "notes": [
     "本轮关键事实：迁移用例到仓库后首次针对当前源码构建，立即暴露 features-smoke 的 maxPrefix 断言与设计冲突；经查 bionic.ts 与 HEAD 一致，判定为断言过严并已修正，非源码回归。",
     "旧 temp/ 下 bundle 为历史产物，已不作为测试输入，仅留档。",
@@ -85,7 +84,8 @@
     "2026-12-31 23:2x：改 main.js 后须整窗重载（Page.reload）；当前环境 Obsidian 未运行、CDP 9222 未监听，真机验收待环境恢复。",
     "2026-12-31 23:3x：CDP 真机验收补完并通过。环境启动关键事实——宿主注入 ELECTRON_RUN_AS_NODE=1，open --args 不传参，直接二进制启动会因 Electron 沙箱初始化失败导致 GPU 退出；最终 env -u ELECTRON_RUN_AS_NODE -u DYLD_* 后直启二进制加 --remote-debugging-port=9222 --no-sandbox 成功。真机：同语料 122 行 padding 严格 level×16，DOM 与离线复算 120/120 一致，sense 51 / layout 61 且 layout 抬升 0，运行时 0 报错；重载后 9s 内存在探活竞态（状态栏短暂显示规则），rescan 命令后回到 service。",
     "2026-12-31 23:4x：S10/S11 全量变更提交并推送至 origin/main（07afaec 核心与门禁 1361 插入 / 9b0f714 报告文档 1044 插入），推送 8759df9..9b0f714；按约定排除 output/evidence-20261230/（20M / 86 文件截图），未用 git add .。",
-    "2026-12-31 23:5x：S12 关键实证——/config 的 senseThreshold / layoutTargetWords 是死配置（overrides 扫描 scoreDiff=0/24、lineDiff=0/18，只有 score 权重生效）；PUT /config 必须带 {\"patch\":{...}} 包装；provider.sync 曾因缓存命中挡住热更新，修复为 sync 先消费 /health 参数 + 缓存键含参数指纹。裸尾根因：clause 锚点 off=391（score 0.850）被紧邻 1 词的 trunk 硬锚点 off=396（0.430）在 finalizeBreaks 近邻合并里挤掉；第一版删除 hard 造成召回 59/61 回归，改为「仅裸尾且邻近更高分时吸附位置、不删断点」后门禁全绿。参数 A/B/C 实证 17/16/20 断点。真机裸尾 3→2（版式裸尾消除）。⑤ 探活竞态判定为设计权衡不改源码。"
+    "2026-12-31 23:5x：S12 关键实证——/config 的 senseThreshold / layoutTargetWords 是死配置（overrides 扫描 scoreDiff=0/24、lineDiff=0/18，只有 score 权重生效）；PUT /config 必须带 {\"patch\":{...}} 包装；provider.sync 曾因缓存命中挡住热更新，修复为 sync 先消费 /health 参数 + 缓存键含参数指纹。裸尾根因：clause 锚点 off=391（score 0.850）被紧邻 1 词的 trunk 硬锚点 off=396（0.430）在 finalizeBreaks 近邻合并里挤掉；第一版删除 hard 造成召回 59/61 回归，改为「仅裸尾且邻近更高分时吸附位置、不删断点」后门禁全绿。参数 A/B/C 实证 17/16/20 断点。真机裸尾 3→2（版式裸尾消除）。⑤ 探活竞态判定为设计权衡不改源码。",
+    "2027-01-01：用户裁决取消 240 条金标语料库；本轮只改 server.py _spine_verbs 与 vstf.ts isSense 两处，修复 G2/G4/G6 三类主干盲区并结项。"
   ],
   "stage_progress": {
     "S0": "done（门禁基座入库 496b8d8；干净基线提交已完成）",
@@ -101,7 +101,8 @@
     "S8": "closed（课件中心化改造完成）：质量实测（测试.md 9 段、窗口 2/6）：行尾裸功能词 rule=0 / service=0（改造前 service=6，含改动前 rule=1）；行数 rule=167 / service=168；段 9 两引擎断点 28 vs 28 SAME；残留已知差异：段 6 分词独立主格由 spaCy acl 抬级成 L2（规则 L1），判定为更准确的语法层级。",
     "S10": "done（服务模式 v2 结构契约 + 服务专属规划器 + 权威层级 + 人工金标门禁；证据 output/S10-SERVICE-CHUNKING-FIX-20261230.md、temp/s10-*、temp/gate/*；线上 main.js 375452 字节，CDP 整窗重载验收通过）",
     "S11": "done（服务 v3 结构契约 + 连续判别分 + 语义锚点硬保底 + 两级断点 + /config 配置化 + 评估闭环；score AUC 0.770→0.868，阶梯污染 21/49→0，金标召回 60/61 与层级 13/13 不回退，行长 7/0 碎片/0 裸功能词；门禁 27 用例 1070 断言全绿；线上 main.js 377682 字节。CDP 真机验收已补完 PASS：同语料 122 行、DOM 与离线复算 120/120、layout 抬升 0/61、运行时 0 报错，报告 output/S11-CDP-ACCEPTANCE-20261231.md）",
-    "S12": "done（剩余优化闭环：/config 的 senseThreshold / layoutTargetWords 下发到客户端规划器并加参数指纹缓存失效，A/B/C 实证 17/16/20 断点；锚点冲突消解消除真机版式裸尾 3→2；关系词并入 NO_LINE_END_WORDS；清理 data.json 的 chunk.gap / chunk.engine 死字段。门禁 27 用例 1070 断言全绿，线上 main.js 378670 字节，真机 DOM↔复算 120/120、layout 抬升 0/60；报告 output/S12-SERVICE-POLISH-20261231.md。剩余 ① 金标扩容 ② 模型 A/B 需人工/外部资源，⑤ 探活竞态登记为设计权衡）"
+    "S12": "done（剩余优化闭环：/config 的 senseThreshold / layoutTargetWords 下发到客户端规划器并加参数指纹缓存失效，A/B/C 实证 17/16/20 断点；锚点冲突消解消除真机版式裸尾 3→2；关系词并入 NO_LINE_END_WORDS；清理 data.json 的 chunk.gap / chunk.engine 死字段。门禁 27 用例 1070 断言全绿，线上 main.js 378670 字节，真机 DOM↔复算 120/120、layout 抬升 0/60；报告 output/S12-SERVICE-POLISH-20261231.md。剩余 ① 金标扩容 ② 模型 A/B 需人工/外部资源，⑤ 探活竞态登记为设计权衡）",
+    "S13": "done（解析层 G2/G4/G6 主干盲区用轻量规则补全：_spine_verbs 增加 ROOT 主句起点锚点 + trunk 无条件 sense；门禁 27 用例/1070 断言全绿；金标召回 60/61、层级 13/13、layout 抬升 0 不回退；CDP 121/121 且主句层级回落修复；线上 main.js 378683 字节。用户裁决取消金标语料库建设，结项）"
   },
   "defect_index": {
     "D3": {

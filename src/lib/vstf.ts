@@ -1333,7 +1333,10 @@ export function deriveServiceLevels(
       const role = v3 ? (typeof c.levelRole === 'string' ? c.levelRole : 'inherit') : (c.root === true ? 'trunk' : 'clause');
       // v3 两级断点：sense 用服务端权威层级；layout（版式补断）一律继承上一行，
       // 不再让 pp / coord / punct / plain 的版式断点抬升缩进、污染阶梯。
-      const isSense = !v3 || (role !== 'inherit' && score >= runtimeServiceConfig.senseThreshold);
+      // 主干锚点（trunk）是结构决定：无论 score 多低都必须回落 0、必须是语义断点。
+      // 否则 `..., decided to postpone` 这类 ROOT 谓语（score≈0.39 < 0.45）会被当版式补断，
+      // 继承上一行 L2 让主干缩进错乱。
+      const isSense = !v3 || role === 'trunk' || (role !== 'inherit' && score >= runtimeServiceConfig.senseThreshold);
       level = v3 && !isSense ? prevLevel : authoritative;
       type = isSense ? 'sense' : 'layout';
       marker = c.root === true ? 'trunk' : depToMarker(c.dep);
