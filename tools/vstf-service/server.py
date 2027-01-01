@@ -65,6 +65,11 @@ CLAUSE_DEPS = {
 # 并列结构不增加层级
 COORD_DEPS = {"cc", "conj", "preconj"}
 
+# S16：真正引入缩进层级的从句边。`mark`（引导词 that/if/after…）不属于其中 ——
+# 它与中心谓词同层；旧实现靠「相邻从句边合并」间接抵消，会把真正的嵌套
+# （relcl 之内的 ccomp）也压成同一层。
+CLAUSE_LEVEL_DEPS = INDENT_DEPS | {"csubjpass"}
+
 # 这些关系不作为断点候选（单独一个副词/补语构成缩进块会让版式碎片化）
 NON_CANDIDATE_DEPS = {"npadvmod", "oprd", "attr", "dative"}
 
@@ -370,6 +375,72 @@ def _coord_clause_target(tok):
     return None
 
 
+def _find_main_predicate(sent):
+    """主句谓语修复：ROOT 不是谓词时（`Ye who listen ... attend ...` 的 ROOT=Ye），
+    从限定动词里找回真正的主句谓语。
+
+    sm 在「呼语/主语 + 多重定语从句 + 谓语」这种古英语长句上会把 ROOT 判给主语名词，
+    把真谓语（attend）挂成 conj。判据只用 spaCy 输出：
+      · pos=VERB 且是限定谓语（_is_clause_verb：morph VerbForm=Fin 或 ROOT 兜底）；
+      · 自身 dep 不在从句类标签里（relcl/acl/advcl/ccomp/xcomp/csubj*/parataxis）；
+      · 自己没有主语（nsubj/nsubjpass/expl/csubj*）—— 有主语说明它已是某个从句的谓语；
+    多个候选时取子树最大者（并列分句共享主语，不会两个候选都无主语）。
+    返回 token 或 None。
+    """
+    root = sent.root
+    if root is None:
+        return None
+    if root.pos_ in {"VERB", "AUX"} and _is_clause_verb(root):
+        return root
+    best = None
+    best_size = -1
+    sub_deps = {
+        "relcl", "acl", "advcl", "ccomp", "xcomp", "csubj", "csubjpass", "parataxis",
+    }
+    for t in sent:
+        if t.is_space or t.pos_ != "VERB" or not _is_clause_verb(t):
+            continue
+        base = _effective_dep(t).split(":")[0]
+        if base in sub_deps:
+            continue
+        if any(
+            ch.dep_ in {"nsubj", "nsubjpass", "expl", "csubj", "csubjpass"}
+            for ch in t.children
+        ):
+            continue
+        size = len(list(t.subtree))
+        if size > best_size:
+            best, best_size = t, size
+    return best
+
+
+def _main_pred_map(doc) -> dict:
+    """{句首 token.i: 主句谓语}（只登记 ROOT 非谓词、经 _find_main_predicate 修复的句子）。"""
+    cached = doc.user_data.get("vstf_main_pred")
+    if cached is not None:
+        return cached
+    m = {}
+    for sent in doc.sents:
+        root = sent.root
+        if root is None:
+            continue
+        if root.pos_ in {"VERB", "AUX"} and _is_clause_verb(root):
+            continue
+        mp = _find_main_predicate(sent)
+        if mp is not None:
+            m[sent.start] = mp
+    doc.user_data["vstf_main_pred"] = m
+    return m
+
+
+def _main_pred_of(tok):
+    try:
+        sent = tok.sent
+    except Exception:
+        return None
+    return _main_pred_map(tok.doc).get(sent.start)
+
+
 # 固定多词功能短语：内部不可断行（`because of` / `according to` / `such as`）。
 # 比较结构 `more than` / `rather than` 刻意不收：than 领起的比较从句本身是语义断点。
 FIXED_PHRASES = {
@@ -386,6 +457,29 @@ FIXED_PHRASES = {
     ("up", "to"), ("out", "of"), ("next", "to"), ("based", "on"),
     ("at", "least"), ("no", "longer"),
 }
+
+
+def _prep_rel_clause(tok):
+    """`in whose dominions ... begins` / `of which the summits overhang`：
+    介词 + 关系代词领起的定语 / 状语从句。返回从句谓语 token，否则 None。
+
+    sm 把介词挂在从句谓语上、把关系代词挂在介词的名词宾语上（`in(prep) - whose(poss)
+    - dominions(pcomp)`），于是候选落在介词上时只被记成 pp / inherit，从句层级丢失；
+    句首的介词其实是整个从句的起点（`in whose dominions` 一体领起），应按从句锚点处理。
+    """
+    if tok.dep_ not in {"prep", "agent"} or tok.i + 1 >= len(tok.doc):
+        return None
+    nxt = tok.nbor(1)
+    if nxt.tag_ not in RELATIVE_TAGS:
+        return None
+    head = tok.head
+    if head is None or head is tok or head.pos_ not in {"VERB", "AUX"}:
+        return None
+    if not _is_clause_verb(head):
+        return None
+    if _effective_dep(head).split(":")[0] not in {"relcl", "acl", "advcl"}:
+        return None
+    return head
 
 
 def _comparative_clauses(doc):
@@ -473,6 +567,12 @@ def _spine_verbs(doc) -> set:
         #     · 倒装（aux < nsubj < root，G5 / Seldom had the committee seen）→ 再锚在实义谓语，
         #       否则最小词数窗口会把 "Seldom" 隔离成 1 词碎片。
         root = sent.root
+        # S16：ROOT 被 sm 判成名词（`Ye ... attend ...`）时，把找回的主句谓语直接升为
+        # 主干锚点 —— 不再依赖「谓语恰好紧跟逗号」这种偶然条件（旧实现靠
+        # `cut is not None and _is_clause_verb` 碰巧把 attend 立成 trunk）。
+        mp = _find_main_predicate(sent)
+        if mp is not None and (root is None or mp.i != root.i):
+            out.add(mp.idx)
         if root is not None and _is_clause_verb(root):
             skip_deps = {
                 "advcl", "ccomp", "xcomp", "csubj", "acl", "relcl", "conj", "parataxis", "appos",
@@ -553,6 +653,11 @@ def _spine_verbs(doc) -> set:
         if not verbs:
             continue
         if sum(1 for t in toks if t.dep_ in ("relcl", "acl", "advcl", "mark")) < 2:
+            continue
+        # S16：ROOT 已经是限定谓语时不再启用「最后一个限定动词」兜底 —— 那不是 ROOT 误判，
+        # 只是从句谓语恰好排在句尾（`of which the summits overhang` 的 overhang 被升成
+        # 主干 L0，定语从句被打回主句层）。
+        if root is not None and _is_clause_verb(root):
             continue
         last = verbs[-1]
         is_clause_verb = False
@@ -805,32 +910,29 @@ def _effective_dep(tok) -> str:
 
 
 def _indent_level(tok) -> int:
-    """token 到 ROOT 路径上「缩进型」依存边的数量，封顶 MAX_LEVEL。
+    """token 到主句谓语（或 ROOT）路径上的「从句层级」数量，封顶 MAX_LEVEL。
 
-    从句类边（CLAUSE_DEPS）在路径上连续出现时视为同一层，只计一次，
-    避免引导词与其中心谓词被重复计数（mark->advcl、relcl->acl）。
-    介词短语（prep）不合并，嵌套 PP 是真实的层级（of ... of ...）。
+    S16 修正三处结构性偏差（均以 spaCy 输出为依据，不含词数/词表）：
+      1. 嵌套从句必须逐层计数：`who expect [that age will perform ...]` 里 ccomp 在
+         relcl 之内，是第 2 层。旧规则把路径上相邻的从句边合并计一层，使 ccomp 与
+         relcl 同层（定语从句里的宾语从句退回 L1）。
+      2. 引导词 `mark` 不单独计层（它与中心谓词同属一个从句），因此 mark 与 ccomp /
+         advcl 相邻时仍正确，也不依赖「相邻合并」这种会误伤嵌套的写法。
+      3. ROOT 不是谓词时（`ROOT=Ye`），以 _find_main_predicate 找回的主句谓语为第 0 层：
+         走到它就停 —— 主句谓语 attend 及其子树回 L0，修饰主语的 relcl 为 L1。
     """
-    edges = []
+    mp = _main_pred_of(tok)
     cur = tok
+    level = 0
     seen = 0
     while cur.head is not None and cur.head != cur and seen < 64:
-        edges.append(_effective_dep(cur))
+        if mp is not None and cur.i == mp.i:
+            break
+        dep = _effective_dep(cur).split(":")[0]
+        if dep in CLAUSE_LEVEL_DEPS:
+            level += 1
         cur = cur.head
         seen += 1
-
-    level = 0
-    prev_clause = False
-    for dep in edges:
-        if dep in INDENT_DEPS or dep in CLAUSE_DEPS:
-            is_clause = dep in CLAUSE_DEPS
-            if is_clause and prev_clause:
-                pass  # 同一从句层，合并
-            else:
-                level += 1
-            prev_clause = is_clause
-        else:
-            prev_clause = False
     return max(0, min(level, MAX_LEVEL))
 
 
@@ -1007,13 +1109,19 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
             and start not in seen_offsets
             and not _inside_atom(atoms, start)
         ):
-            level = _indent_level(tok)
+            rel_head = _prep_rel_clause(tok)
+            if rel_head is not None:
+                level = _indent_level(rel_head)
+                dep_use = _effective_dep(rel_head).split(":")[0]
+            else:
+                level = _indent_level(tok)
+                dep_use = tok.dep_
             seen_offsets.add(start)
             out.append(
                 Candidate(
                     offset=start,
                     level=level,
-                    dep=tok.dep_,
+                    dep=dep_use,
                     # 块起首词 = offset 处的真实 token（通常是 that/which/after/in 等引导词），
                     # 而不是被引导的谓词，便于前端断言按「断点起首词」核对
                     token=idx_to_text.get(start, tok.text),
@@ -1035,8 +1143,8 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
         prev_tok = chunk_toks[prev_idx - 1] if prev_idx is not None and prev_idx > 0 else None
         # 谓语动词的直接宾语 / 表语 / 宾语补足语不从中间断：`begins / his course—` 这种
         # 动词与宾语分行的排版会破坏意群（实测段 2 断成 `the father of waters begins` / `his course—`）。
-        # 仅当宾语性 NP 紧跟它的支配谓词时才算「劈开动词短语」；
-        # 中间隔了状语（`and scatters over the world / the harvests of Egypt`）就是正常意群边界。
+        # （S16 试过把它放开并按 np 权重评分，结果抢掉金标里 `to analyse ...` 的不定式边界，
+        #   回退；动宾边界只作为「无更好锚点」时的兜底，在 close_comp/窗口层面另行处理。）
         if (
             chunk.root.dep_ in {"dobj", "attr", "oprd", "dative", "nsubjpass", "csubjpass"}
             and prev_tok is not None
@@ -1045,8 +1153,15 @@ def extract_candidates(text: str, cfg: Optional[dict] = None) -> tuple[List[Cand
             continue
         # NP 起点只在前一词是实词时成立：前一词若是 whom / which / was / of 这类功能词，
         # 断在这里会让上一行以裸功能词收束（实测 `and as those on whom` / `... cavities, in which`）。
+        # 例外：并列从属连词 `and that`（CCONJ + SCONJ）是复合引导词，断在 that 之后
+        # 不是裸尾（`and that / the deficiencies of the present day / will be supplied...`）。
         if prev_tok is not None and prev_tok.pos_ not in {"NOUN", "PROPN", "VERB", "ADJ", "ADV", "NUM"}:
-            continue
+            compound_lead = False
+            if prev_tok.text.lower() == "that" and prev_idx is not None and prev_idx >= 2:
+                before = chunk_toks[prev_idx - 2]
+                compound_lead = before.pos_ == "CCONJ"
+            if not compound_lead:
+                continue
         cstart = chunk.start_char
         while cstart < len(text) and text[cstart] in (" ", "\t", "\n"):
             cstart += 1

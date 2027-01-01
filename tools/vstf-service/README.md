@@ -129,7 +129,7 @@ S12 起由 `/candidates` 的 `meta` 下达到客户端规划器，`/health` 同�
 v3 新增字段（响应还带 `sentences:[[start,end]]` 与 `meta`）：
 
 - `score`：连续判别分 0–1，由成分类型、真成分词数、依存距离、标点、词形态等结构特征合成；
-  离线金标校准 AUC 0.88（S14）。**窗口内选点唯一依据**，不含任何词数窗口项
+  离线金标校准 AUC 0.88（S14；S16 为 0.879）。**窗口内选点唯一依据**，不含任何词数窗口项
 - `constituent`：真实 `token.subtree` 成分区间 `[start, end)`；替代近似 `span` 做成分完整优先判定
 - `spanWords`：真成分词数
 - `levelRole`：`clause` / `trunk` 可改变缩进层级；`inherit` 必须继承上一行层级。
@@ -156,14 +156,35 @@ v3 新增字段（响应还带 `sentences:[[start,end]]` 与 `meta`）：
 设计约束：以上信号只增加「锚点候选与原子块」，不改动 v3 契约字段与客户端选点算法；
 所有候选仍受 `score` 连续判别与窗口约束，无新增语料库、无硬编码句库。
 
+## S16：把「主句骨架 + 从句嵌套」摆正（2027-01-01 晚）
+
+触发：`测试.md` 首句（`Ye who listen with credulity ... attend to the history of Rasselas`）
+的缩进把两个定语从句混进了主句层，读者看不出 `Ye`（主语）— `attend to`（谓语）骨架。
+
+| 改动 | 依据（全部来自 spaCy 输出） | 效果 |
+| --- | --- | --- |
+| `_find_main_predicate` + `_main_pred_map` | ROOT 不是谓词（`ROOT=Ye`）时，在限定动词里取「自身不在从句类 dep、且没有自己主语」的谓语（唯一候选 = `attend`） | `attend` 稳定为 trunk/L0（不再靠「谓语恰好紧跟逗号」的偶然条件） |
+| `_indent_level` 重写 | 从句边逐层计数；`mark` 不单独计层（它与中心谓词同层）；路径在修复后的主句谓语处截断 | relcl 之内的 ccomp 回到 L2（`that age ...` / `and that ...`）；主句谓语及其子树回 L0；`in whose dominions ... begins` 类从句归位 |
+| `_spine_verbs` 兜底加守卫 | ROOT 已是限定谓语时，不再启用「最后一个限定动词」兜底 | 句尾的 relcl 谓语（`of which the summits overhang`）不再被误升为 L0；`测试.md` 裸尾 5 → 3 |
+| `_prep_rel_clause` | 介词 + 关系代词（`in whose` / `of which`）由从句谓语领起时，按从句锚点（dep = relcl/advcl）立项 | `in whose dominions` / `of which the summits` 成 L1 语义锚点，从句内部恢复缩进 |
+| 客户端 `allowsShortLeft` | 仅 relcl / acl 锚点允许左侧只 1 词（先行词单列），并进入 `finalizeBreaks` 的 tight 集合 | `Ye / who listen ...`、`Students / who wish ...` 可成行；门禁 `0 碎片行` 判定把「名词/代词 + 紧随关系词」排除在碎片之外 |
+
+未采纳的试验（已回退，留档避免重复踩）：① 名词 + 后置介词短语并入 `atoms`
+（`the second floor of the building`）—— 与金标「长 NP 在 of 处断」冲突，召回 60→54；
+② 动宾 NP 起点给 `np` 权重 —— 抢掉金标不定式边界（`to analyse ...`）。两者都说明：
+**金标认可的意群边界优先于「整块保护」的直觉**。
+
 ## 层级算法
 
-沿 token 到 ROOT 的依存路径累计「缩进型」边：
+沿 token 到主句谓语（修复后的主句谓语，否则 ROOT）的依存路径累计「从句层」边：
 
-- **计入**：`advcl` 状语从句、`acl`/`relcl` 定语从句、`prep` 介词短语、`xcomp`、`ccomp`、`csubj`
-- **从句类边在路径上连续出现时合并为同一层**：避免 `mark(after) -> advcl(exposed)`、`relcl(that) -> acl(ordered)` 被重复计数
-- **`prep` 不合并**：嵌套 PP 是真实层级（`in the reporting of losses` → in=2, of=3）
+- **计入**：`advcl`、`acl`/`relcl`、`xcomp`、`ccomp`、`csubj`/`csubjpass`（`CLAUSE_LEVEL_DEPS`）
+- **`mark`（引导词 that/if/after）不单独计层**：它与被引导的谓词同属一个从句；
+  旧规则靠「相邻从句边合并」间接抵消，会把 relcl 内嵌的 ccomp 也压成同层（S16 修正）
+- **`prep` 不计层**（介词短语不构成缩进层；`in the reporting of losses` 仍是同一层）
 - **并列（`cc`/`conj`）不增层**
+- **ROOT 非谓词时以 `_find_main_predicate` 找回的主句谓语为第 0 层，路径到它即停**：
+  `attend` 及其子树 L0，修饰主语的 relcl L1（S16）
 - 封顶 `MAX_LEVEL=3`，与插件侧 `VSTF_MAX_LEVEL` 一致
 - **v2 起 `level` 是权威层级**：插件侧 `deriveServiceLevels` 直接采信，可随成分结束回落；
   不再由 `deriveLevels` 的单调栈深重算（后者降级为规则引擎 / v1 契约专用兜底）

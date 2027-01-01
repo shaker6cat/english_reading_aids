@@ -562,12 +562,27 @@ interface StructuredCandidate {
   hard: boolean;
   root: boolean;
   marker: BreakMarker;
+  /** 服务端原始依存关系（relcl / acl / ccomp / ...）；关系从句可紧跟先行词成行（S16）。 */
+  dep: string;
   /** span 终点对应的词下标（不含）；缺省为句末。 */
   spanEndIndex: number;
   /** 成分词数（= spanEndIndex - index）。 */
   spanWords: number;
   /** 落在某个「短的完整成分」内部且强度不高于该成分，选点时抑制。 */
   suppressed: boolean;
+}
+
+/**
+ * 断点左侧只剩 1 词时是否仍可成行（S16）。
+ * 关系从句锚点（relcl / acl）紧跟先行词是最标准的「先行词 / 定语从句」排法：
+ * 只有把先行词单独留在 L0、定语从句整体缩进，读者才看得见「主语是谁、谓语在哪」。
+ * 其余从句（ccomp / advcl …）不放宽 —— `said / that ...` 这类把动词留在行尾的切分
+ * 仍然必须被 min 词数挡住。
+ */
+function allowsShortLeft(c: StructuredCandidate, start: number, min: number): boolean {
+  const gap = c.index - start;
+  if (gap >= min) return true;
+  return gap === 1 && (c.dep === 'relcl' || c.dep === 'acl');
 }
 
 /** v2 契约是否生效：服务端至少给出一个带 strength 的候选。 */
@@ -661,6 +676,7 @@ function buildStructuredCandidates(
       hard,
       root: c.root === true,
       marker: c.root === true ? 'trunk' : depToMarker(c?.dep),
+      dep: String(c?.dep || '').toLowerCase(),
       spanEndIndex,
       spanWords: spanEndIndex - idx,
       suppressed: false,
@@ -683,8 +699,16 @@ function buildStructuredCandidates(
 }
 
 /** 断点合并 + 片段完整性（v1/v2 共用口径，硬断点优先保留）。 */
-function finalizeBreaks(claimed: number[], hardIdx: number[], start: number, end: number, min: number): number[] {
+function finalizeBreaks(
+  claimed: number[],
+  hardIdx: number[],
+  start: number,
+  end: number,
+  min: number,
+  tightIdx?: ReadonlySet<number>
+): number[] {
   const hardSet = new Set<number>(hardIdx);
+  const tightSet = tightIdx ?? new Set<number>();
   const ordered = claimed.concat(hardIdx).sort((a, b) => a - b);
   const merged: number[] = [];
   for (let i = 0; i < ordered.length; i += 1) {
@@ -706,7 +730,8 @@ function finalizeBreaks(claimed: number[], hardIdx: number[], start: number, end
     const idx = merged[i];
     const leftEdge = kept.length > 0 ? kept[kept.length - 1] : start;
     if (idx - leftEdge < min) {
-      if (hardSet.has(idx) && idx - leftEdge >= 1) kept.push(idx);
+      // 硬断点与「先行词 + 关系从句」锚点允许左侧只有 1 词（S16）。
+      if ((hardSet.has(idx) || tightSet.has(idx)) && idx - leftEdge >= 1) kept.push(idx);
       continue;
     }
     if (end - idx < min && !hardSet.has(idx)) continue;
@@ -734,8 +759,15 @@ function planStructuredBreaks(
   const sc = buildStructuredCandidates(text, words, start, end, candidates, atoms, max, hasServiceV3(candidates));
   if (sc.length === 0) return []; // 无授权候选：宁可整句一行，不越权硬切
 
+  // 先行词单独成行的放宽集合（S16）：关系从句锚点距句首 1 词也允许（`Ye / who listen ...`）。
+  const tightIdx = new Set<number>();
+  for (const c of sc) {
+    if (!c.hard && c.index - start === 1 && end - c.index >= min && allowsShortLeft(c, start, min)) {
+      tightIdx.add(c.index);
+    }
+  }
   const hardIdx = sc
-    .filter((c) => c.hard && c.index - start >= min && end - c.index >= min)
+    .filter((c) => c.hard && (c.index - start >= min || tightIdx.has(c.index)) && end - c.index >= min)
     .map((c) => c.index)
     .sort((a, b) => a - b);
 
@@ -768,7 +800,13 @@ function planStructuredBreaks(
   // 否则 `while (to - cursor > max)` 会在行长未超限的短行里直接停止，高分从句
   // （实测 `who stayed behind`，score 0.80）根本进不了选点窗口。
   const senseIdx = sc
-    .filter((c) => !c.hard && c.rank >= runtimeServiceConfig.senseThreshold && c.index - start >= min && end - c.index >= min)
+    .filter(
+      (c) =>
+        !c.hard &&
+        c.rank >= runtimeServiceConfig.senseThreshold &&
+        (c.index - start >= min || tightIdx.has(c.index)) &&
+        end - c.index >= min
+    )
     .map((c) => c.index);
   // 锚点冲突消解：hard 与 sense 相距不足 min 词时，保留结构分数更高者。
   // 实测 `that had previously operated`（clause 0.850）被紧邻 1 词的 trunk 锚点
@@ -797,7 +835,7 @@ function planStructuredBreaks(
       cursor = p;
     }
   }
-  return finalizeBreaks(claimed, hardIdxEffective, start, end, min);
+  return finalizeBreaks(claimed, hardIdxEffective, start, end, min, tightIdx);
 }
 
 function planSentenceBreaks(

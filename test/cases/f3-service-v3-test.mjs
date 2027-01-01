@@ -124,12 +124,20 @@ for (let i = 0; i < data.length; i += 1) {
     prev = b.level;
   }
   if (x.plan.lines.map((ln) => x.text.slice(ln.from, ln.to)).join('') !== x.text) textBroken += 1;
-  for (const ln of x.plan.lines) {
-    const s = x.text.slice(ln.from, ln.to).replace(/\s+/g, ' ').trim();
-    if (!s) continue;
+  const lines = x.plan.lines.map((ln) => x.text.slice(ln.from, ln.to).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  for (let li = 0; li < lines.length; li += 1) {
+    const s = lines[li];
     const words = s.split(' ');
     longest = Math.max(longest, words.length);
-    if (words.length < 2) under2 += 1;
+    // 1 词行：只有「先行词单列」不算碎片 —— 单个名词/代词后紧跟关系词
+    // （`Students / who wish ... / must complete ...`、`Ye / who listen ...`）
+    // 是呈现「主语 + 定语从句 + 谓语」骨架的标准排法（S16）。
+    if (words.length < 2) {
+      const head = words[0].toLowerCase().replace(/[^a-z']/g, '');
+      const nextFirst = (lines[li + 1] || '').split(' ')[0].toLowerCase();
+      const antecedent = words.length === 1 && !BARE_TAIL.has(head) && /^(who|whom|whose|which|that)$/.test(nextFirst);
+      if (!antecedent) under2 += 1;
+    }
     if (!/[.!?…]["'”’)\]]*$/.test(s)) {
       const tail = words[words.length - 1].toLowerCase().replace(/[^a-z']/g, '');
       if (BARE_TAIL.has(tail)) bareTail += 1;
